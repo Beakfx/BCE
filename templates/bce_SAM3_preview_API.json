@@ -1,7 +1,7 @@
 {
   "125": {
     "inputs": {
-      "text": "mask prompt",
+      "text": "person",
       "clip": [
         "127",
         1
@@ -40,7 +40,7 @@
   "137": {
     "inputs": {
       "detection_threshold": 0.5,
-      "max_objects": 6,
+      "max_objects": 4,
       "detect_interval": 1,
       "images": [
         "132",
@@ -77,53 +77,6 @@
     "class_type": "SAM3_TrackPreview",
     "_meta": {
       "title": "SAM3 Track Preview [BCE:PREVIEW]"
-    }
-  },
-  "139": {
-    "inputs": {
-      "object_indices": "",
-      "track_data": [
-        "137",
-        0
-      ]
-    },
-    "class_type": "SAM3_TrackToMask",
-    "_meta": {
-      "title": "SAM3 Track to Mask [BCE:INDEX]"
-    }
-  },
-  "140": {
-    "inputs": {
-      "mask": [
-        "139",
-        0
-      ]
-    },
-    "class_type": "MaskToImage",
-    "_meta": {
-      "title": "Convert Mask to Image"
-    }
-  },
-  "142": {
-    "inputs": {
-      "frame_rate": 24,
-      "loop_count": 0,
-      "filename_prefix": "bce_sam3",
-      "format": "video/h264-mp4",
-      "pix_fmt": "yuv420p",
-      "crf": 18,
-      "save_metadata": true,
-      "trim_to_audio": false,
-      "pingpong": false,
-      "save_output": true,
-      "images": [
-        "140",
-        0
-      ]
-    },
-    "class_type": "VHS_VideoCombine",
-    "_meta": {
-      "title": "Video Combine 🎥🅥🅗🅢 [BCE:SAVE]"
     }
   }
 }

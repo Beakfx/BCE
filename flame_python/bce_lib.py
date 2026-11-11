@@ -1,12 +1,13 @@
 #-------------------------------------
 # BCE - Shared Library
 #
-# BCE VERSION 1.0.0
+# BCE VERSION 1.1.0-beta1
 #
 #-------------------------------------
 
 import flame  # type: ignore
 
+import glob
 import math
 import os
 import re
@@ -14,9 +15,13 @@ import json
 import time
 import struct
 import datetime
+import html
 import subprocess
 import sys
+import tempfile
 import socket
+import shutil
+import signal
 from pathlib import PurePosixPath
 
 import pyflame_lib_bce as ui
@@ -32,7 +37,7 @@ import pyflame_lib_bce as ui
 # ------------------------------------------------
 
 SCRIPT_NAME = "BCE"
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.1.0-beta1"
 
 # ------------------------------------------------
 # BCE install paths
@@ -51,6 +56,8 @@ RUNNER_PY = SCRIPT_PATH + "/bce_runner.py"
 
 DEFAULT_WORK_ROOT = os.path.join(BCE_HOME, "bce_jobs")
 DEFAULT_TEMPLATES_DIR = os.path.join(BCE_HOME, "templates")
+DEFAULT_DONE_SOUND = os.path.join(BCE_HOME, "sounds", "bce_drum_sound.wav")
+DEFAULT_FAIL_SOUND = os.path.join(BCE_HOME, "sounds", "bce_fail.wav")
 TEMPLATES_DIR = DEFAULT_TEMPLATES_DIR
 DEFAULT_BACKEND_MODE = "local"
 DEFAULT_LAN_PORT = "8188"
@@ -64,7 +71,10 @@ _CONFIG_MISSING_WARNED = False
 
 BCE_COLOR_PREP = (0.192, 0.326, 0.377)      # blue like serenity
 BCE_COLOR_LAUNCHED = (0.507, 0.467, 0.232)      #yellow like a post-it
+BCE_COLOR_DONE = (0.215, 0.400, 0.235)      # green, ready for Results Import
+BCE_COLOR_FAILED = (0.260, 0.085, 0.085)      # red, read runner.log
 BCE_COLOR_IMPORTED = (0.230, 0.230, 0.230)      #grey like tired of working, done
+BCE_COLOR_CANCELLED = (0.420, 0.250, 0.110)      # orange, stopped by the artist
 
 
 
@@ -115,8 +125,13 @@ class BCESetupUI:
         self.lan_port_entry = None
 
         self.cloud_url_entry = None
-        # self.cloud_deployment_entry = None    #reserved for future
+        self.cloud_deployment_entry = None
         self.cloud_api_key_entry = None
+
+        self.done_sound_btn = None
+        self.done_sound_entry = None
+        self.fail_sound_btn = None
+        self.fail_sound_entry = None
 
         self.local_btn = None
         self.lan_btn = None
@@ -138,8 +153,16 @@ class BCESetupUI:
 
             # local comfy
             self.cfg["comfy_root"] = self.comfy_root_entry.text().strip()
-            self.cfg["comfy_dir"] = self.cfg["comfy_root"]
             self.cfg["comfy_py"] = self.comfy_py_entry.text().strip()
+            # A folder without main.py (one level too high) or no Python yet: look once. A Python
+            # typed by hand stays. Warn, never refuse (cloud-only users leave both blank).
+            root_ok = os.path.isfile(os.path.join(os.path.expanduser(self.cfg["comfy_root"]), "main.py"))
+            if self.cfg["comfy_root"] and not (root_ok and self.cfg["comfy_py"]):
+                comfy_root, comfy_py, note = find_local_comfy(self.cfg["comfy_root"])
+                self.cfg["comfy_root"] = comfy_root or self.cfg["comfy_root"]
+                self.cfg["comfy_py"] = self.cfg["comfy_py"] or comfy_py
+                if not comfy_root or not self.cfg["comfy_py"]:
+                    msg(note, "warning", 10)
 
             # lan
             self.cfg["lan_host"] = self.lan_host_entry.text().strip()
@@ -147,8 +170,14 @@ class BCESetupUI:
 
             # cloud
             self.cfg["cloud_url"] = self.cloud_url_entry.text().strip()
-            # self.cfg["cloud_deployment_id"] = self.cloud_deployment_entry.text().strip()  #reserved
+            self.cfg["cloud_deployment_id"] = self.cloud_deployment_entry.text().strip()
             self.cfg["cloud_api_key"] = self.cloud_api_key_entry.text().strip()
+
+            # sounds
+            self.cfg["done_sound_on"] = self.done_sound_btn.isChecked()
+            self.cfg["done_sound"] = self.done_sound_entry.text().strip()
+            self.cfg["fail_sound_on"] = self.fail_sound_btn.isChecked()
+            self.cfg["fail_sound"] = self.fail_sound_entry.text().strip()
 
             if self.local_btn.isChecked():
                 self.cfg["backend_mode"] = "local"
@@ -170,7 +199,7 @@ class BCESetupUI:
             return_pressed=on_save,
             line_color=ui.LineColor.BLUE,
             grid_layout_columns=6,
-            grid_layout_rows=16,
+            grid_layout_rows=20,
         )
 
         self.work_root_entry = ui.PyFlameEntry(
@@ -180,11 +209,27 @@ class BCESetupUI:
             text=self.cfg.get("templates_dir", DEFAULT_TEMPLATES_DIR)
         )
 
-        comfy_root = self.cfg.get("comfy_root") or self.cfg.get("comfy_dir") or ""
-        comfy_py = self.cfg.get("comfy_py") or ""
+        # Browse to the Comfy install folder; BCE then finds main.py and Comfy's Python itself.
+        # pyflame_lib runs connect after its browser closes, so the fields fill in straight away.
+        def on_comfy_browsed():
+            comfy_root, comfy_py, note = find_local_comfy(self.comfy_root_entry.text().strip())
+            if comfy_root:
+                self.comfy_root_entry.setText(comfy_root)
+            if comfy_py:
+                self.comfy_py_entry.setText(comfy_py)
+            msg(note, "info" if comfy_py else "warning", 10)
 
-        self.comfy_root_entry = ui.PyFlameEntry(text=comfy_root)
-        self.comfy_py_entry = ui.PyFlameEntry(text=comfy_py)
+        self.comfy_root_entry = ui.PyFlameLineEditFileBrowser(
+            text=self.cfg.get("comfy_root") or "",
+            browser_type=ui.BrowserType.DIRECTORY,
+            browser_title="Select Comfy Install Folder",
+            browser_window_to_hide=[self.window],
+            connect=on_comfy_browsed,
+        )
+        self.comfy_py_entry = ui.PyFlameEntry(
+            text=self.cfg.get("comfy_py") or "",
+            placeholder_text="filled in when you Browse to Comfy",
+        )
 
         self.lan_host_entry = ui.PyFlameEntry(text=self.cfg.get("lan_host", ""))
         self.lan_port_entry = ui.PyFlameEntry(text=self.cfg.get("lan_port", "8188"))
@@ -192,13 +237,37 @@ class BCESetupUI:
         self.cloud_url_entry = ui.PyFlameEntry(
             text=self.cfg.get("cloud_url", DEFAULT_CLOUD_URL)
         )
-        ### reserved for future, as in other places. Not needed for 'comfy cloud'
-        # self.cloud_deployment_entry = ui.PyFlameEntry(
-        #     text=self.cfg.get("cloud_deployment_id", "")
-        # )
+        # Comfy Build deployment (dep-...), for the LTX nodes. Not needed for stock Comfy Cloud.
+        self.cloud_deployment_entry = ui.PyFlameEntry(
+            text=self.cfg.get("cloud_deployment_id", ""),
+            placeholder_text="paste the deployment URL from platform.comfy.org",
+        )
         self.cloud_api_key_entry = ui.PyFlameEntry(
             text=self.cfg.get("cloud_api_key", "")
         )
+
+        # Browse (or a click on the path) picks your own .wav in Flame's browser; the button turns the sound on or off.
+        self.done_sound_btn = ui.PyFlamePushButton(text="Done Sound", button_checked=self.cfg.get("done_sound_on", True))
+        self.done_sound_entry = ui.PyFlameLineEditFileBrowser(
+            text=self.cfg.get("done_sound", DEFAULT_DONE_SOUND),
+            browser_ext=["wav"],
+            browser_title="Select Done Sound",
+            browser_window_to_hide=[self.window],
+            connect=lambda: None,  # pyflame_lib refuses None here, whatever its docs say
+        )
+        self.fail_sound_btn = ui.PyFlamePushButton(text="Fail Sound", button_checked=self.cfg.get("fail_sound_on", True))
+        self.fail_sound_entry = ui.PyFlameLineEditFileBrowser(
+            text=self.cfg.get("fail_sound", DEFAULT_FAIL_SOUND),
+            browser_ext=["wav"],
+            browser_title="Select Fail Sound",
+            browser_window_to_hide=[self.window],
+            connect=lambda: None,  # pyflame_lib refuses None here, whatever its docs say
+        )
+
+        # Browse fires the path's own click, so both open the same Flame browser.
+        done_browse_btn = ui.PyFlameButton(text="Browse", connect=lambda: self.done_sound_entry.clicked.emit())
+        fail_browse_btn = ui.PyFlameButton(text="Browse", connect=lambda: self.fail_sound_entry.clicked.emit())
+        comfy_browse_btn = ui.PyFlameButton(text="Browse", connect=lambda: self.comfy_root_entry.clicked.emit())
 
         mode = self.cfg.get("backend_mode", "local")
 
@@ -250,7 +319,7 @@ class BCESetupUI:
         gl.addWidget(ui.PyFlameLabel(text="<i> Network Render Node</i>"), 5, 1, 1, 5)
 
         gl.addWidget(self.cloud_btn, 6, 0)
-        gl.addWidget(ui.PyFlameLabel(text="<i>  Cloud Comfy (cloud.comfy.org for now)</i>"), 6, 1, 1, 5)
+        gl.addWidget(ui.PyFlameLabel(text="<i>  Comfy Cloud (stills) + your Build (LTX video)</i>"), 6, 1, 1, 5)
 
         # ------------------------------------------------
         # Local Comfy
@@ -258,7 +327,8 @@ class BCESetupUI:
 
         gl.addWidget(ui.PyFlameLabel(text="Local Comfy", style=ui.Style.UNDERLINE), 7, 0, 1, 6)
         gl.addWidget(ui.PyFlameLabel(text="Comfy Root"), 8, 0)
-        gl.addWidget(self.comfy_root_entry, 8, 1, 1, 5)
+        gl.addWidget(self.comfy_root_entry, 8, 1, 1, 4)
+        gl.addWidget(comfy_browse_btn, 8, 5)
         gl.addWidget(ui.PyFlameLabel(text="Comfy Python"), 9, 0)
         gl.addWidget(self.comfy_py_entry, 9, 1, 1, 5)
 
@@ -281,22 +351,34 @@ class BCESetupUI:
         gl.addWidget(self.cloud_url_entry, 14, 1, 1, 5)
         gl.addWidget(ui.PyFlameLabel(text="API Key"), 15, 0)
         gl.addWidget(self.cloud_api_key_entry, 15, 1, 1, 5)
-        # reserved for future
-        # gl.addWidget(ui.PyFlameLabel(text="API Key"), 16, 0)
-        # gl.addWidget(self.cloud_deployment_entry, 16, 1, 1, 5)
-        
+        gl.addWidget(ui.PyFlameLabel(text="Build Deployment"), 16, 0)
+        gl.addWidget(self.cloud_deployment_entry, 16, 1, 1, 5)
+
+        # ------------------------------------------------
+        # Sounds
+        # ------------------------------------------------
+
+        gl.addWidget(ui.PyFlameLabel(text="Sounds", style=ui.Style.UNDERLINE), 17, 0, 1, 6)
+        gl.addWidget(self.done_sound_btn, 18, 0)
+        gl.addWidget(self.done_sound_entry, 18, 1, 1, 4)
+        gl.addWidget(done_browse_btn, 18, 5)
+        gl.addWidget(self.fail_sound_btn, 19, 0)
+        gl.addWidget(self.fail_sound_entry, 19, 1, 1, 4)
+        gl.addWidget(fail_browse_btn, 19, 5)
+        gl.addWidget(ui.PyFlameLabel(text="<i> Button off = silent. Browse to pick your own .wav.</i>"), 20, 0, 1, 6)
+
         # ------------------------------------------------
         # Spacer
         # ------------------------------------------------
 
-        gl.addWidget(ui.PyFlameLabel(text=""), 16, 0, 1, 6)
+        gl.addWidget(ui.PyFlameLabel(text=""), 21, 0, 1, 6)
 
         # ------------------------------------------------
         # Buttons
         # ------------------------------------------------
 
-        gl.addWidget(save_btn, 18, 4)
-        gl.addWidget(cancel_btn, 18, 5)
+        gl.addWidget(save_btn, 22, 4)
+        gl.addWidget(cancel_btn, 22, 5)
 
 
 #-------------------------------------
@@ -310,7 +392,6 @@ def default_config():
         "work_root": DEFAULT_WORK_ROOT,
         "templates_dir": DEFAULT_TEMPLATES_DIR,
         "backend_mode": DEFAULT_BACKEND_MODE,
-        "comfy_dir": "",
         "comfy_root": "",
         "comfy_py": "",
         "lan_host": "",
@@ -318,13 +399,15 @@ def default_config():
         "cloud_url": DEFAULT_CLOUD_URL,
         "cloud_deployment_id": "",
         "cloud_api_key": "",
+        "done_sound": DEFAULT_DONE_SOUND,
+        "fail_sound": DEFAULT_FAIL_SOUND,
     }
 
 
 # Normalize path-like config keys in place
 # Consumes config dict; returns same dict for convenience
 def normalize_config_paths(cfg):
-    for key in ("work_root", "templates_dir", "comfy_root", "comfy_dir", "comfy_py"):
+    for key in ("work_root", "templates_dir", "comfy_root", "comfy_py", "done_sound", "fail_sound"):
         if cfg.get(key):
             cfg[key] = os.path.abspath(os.path.expanduser(str(cfg[key])))
     return cfg
@@ -351,11 +434,6 @@ def load_config():
         if not cfg.get(key):
             cfg[key] = value
 
-    if not cfg.get("comfy_root") and cfg.get("comfy_dir"):
-        cfg["comfy_root"] = cfg["comfy_dir"]
-    if not cfg.get("comfy_dir") and cfg.get("comfy_root"):
-        cfg["comfy_dir"] = cfg["comfy_root"]
-
     return normalize_config_paths(cfg)
 
 
@@ -370,7 +448,6 @@ def save_config(cfg):
         "work_root": cfg.get("work_root") or DEFAULT_WORK_ROOT,
         "templates_dir": cfg.get("templates_dir") or DEFAULT_TEMPLATES_DIR,
         "backend_mode": cfg.get("backend_mode") or DEFAULT_BACKEND_MODE,
-        "comfy_dir": cfg.get("comfy_dir") or "",
         "comfy_root": cfg.get("comfy_root") or "",
         "comfy_py": cfg.get("comfy_py") or "",
         "lan_host": cfg.get("lan_host") or "",
@@ -378,11 +455,15 @@ def save_config(cfg):
         "cloud_url": cfg.get("cloud_url") or DEFAULT_CLOUD_URL,
         "cloud_deployment_id": cfg.get("cloud_deployment_id") or "",
         "cloud_api_key": cfg.get("cloud_api_key") or "",
+        "done_sound_on": cfg.get("done_sound_on", True),
+        "done_sound": cfg.get("done_sound") or DEFAULT_DONE_SOUND,
+        "fail_sound_on": cfg.get("fail_sound_on", True),
+        "fail_sound": cfg.get("fail_sound") or DEFAULT_FAIL_SOUND,
     }
 
     text = json.dumps(ordered, indent=2)
     text = text.replace('  "backend_mode"', '\n  "backend_mode"')
-    text = text.replace('  "comfy_dir"', '\n  "comfy_dir"')
+    text = text.replace('  "comfy_root"', '\n  "comfy_root"')
     text = text.replace('  "lan_host"', '\n  "lan_host"')
     text = text.replace('  "cloud_url"', '\n  "cloud_url"')
 
@@ -397,17 +478,82 @@ def ensure_work_root(work_root):
     os.makedirs(work_root, exist_ok=True)
 
 
+# Find a local Comfy from the folder the artist picked (the install folder or ComfyUI itself)
+# Returns (comfy_root, comfy_py, note); either path is "" when not found
+def find_local_comfy(folder):
+    folder = os.path.abspath(os.path.expanduser(folder or ""))
+
+    # Comfy Root is the folder with main.py: the one picked, or ComfyUI inside it.
+    comfy_root = ""
+    for path in (folder, os.path.join(folder, "ComfyUI")):
+        if os.path.isfile(os.path.join(path, "main.py")):
+            comfy_root = path
+            break
+    if not comfy_root:
+        return "", "", f"No main.py in {folder} or {folder}/ComfyUI. Pick the folder ComfyUI is installed in."
+
+    # Where people keep Comfy's Python, best first. A 'python' script beside ComfyUI is a wrapper
+    # someone wrote on purpose (BCE Comfy's loads the NVIDIA driver first), so it wins.
+    install = os.path.dirname(comfy_root)
+    home = os.path.expanduser("~")
+    candidates = [os.path.join(install, "python")]
+    for base in (comfy_root, install):
+        # Any venv, whatever it's called (venv, .venv, venv-linux): it has a pyvenv.cfg.
+        candidates += [os.path.join(os.path.dirname(cfg), "bin", "python") for cfg in sorted(glob.glob(os.path.join(base, "*", "pyvenv.cfg")))]
+    for base in (install, home):
+        for conda in ("miniconda3", "anaconda3", "miniforge3"):
+            candidates += sorted(glob.glob(os.path.join(base, conda, "envs", "*", "bin", "python")))
+
+    # A folder name proves nothing: the right Python is the one that can import torch.
+    for py in candidates:
+        if not os.access(py, os.X_OK):
+            continue
+        try:
+            ok = subprocess.run([py, "-c", "import torch"], capture_output=True, timeout=60).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if ok:
+            return comfy_root, py, f"Found Comfy: {comfy_root}\nPython: {py}"
+
+    return comfy_root, "", f"Found Comfy: {comfy_root}\nNo Python with torch found near it. Set Comfy Python by hand (install.md)."
+
+
+# Sum up the job folders for the purge dialog, so an artist sees what's clogging the disk
+# Consumes jobs root path; returns size, job count and oldest date as one line of text
+def job_folder_summary(work_root):
+    size = 0
+    job_ids = []
+    for folder, dirs, files in os.walk(work_root):
+        job_ids += [d for d in dirs if re.fullmatch(r"\d{8}_\d{6}", d)]
+        for name in files:
+            # A running job can rename or remove a temp file while we walk. Setup still has to open.
+            try:
+                size += os.lstat(os.path.join(folder, name)).st_size
+            except FileNotFoundError:
+                pass
+
+    if not job_ids:
+        return "No jobs on disk"
+
+    # The job id is its start time, which survives copies and touches that a file date doesn't.
+    oldest = datetime.datetime.strptime(min(job_ids), "%Y%m%d_%H%M%S")
+    jobs = "1 job" if len(job_ids) == 1 else f"{len(job_ids)} jobs"
+    return f"{size / 1024**3:.1f} GB - {jobs}, going back to {oldest:%b} {oldest.day}, {oldest.year}"
+
+
 # Remove existing job folders below a jobs root
-# Consumes jobs root path; deletes direct child directories and returns count
+# Consumes jobs root path; deletes direct child directories and returns how many jobs went with them
 def purge_jobs(jobs_root):
+    # The direct children are the category folders, so count the job folders inside them first.
     removed = 0
+    for folder, dirs, files in os.walk(jobs_root):
+        removed += len([d for d in dirs if re.fullmatch(r"\d{8}_\d{6}", d)])
 
     if os.path.isdir(jobs_root):
         for name in os.listdir(jobs_root):
             path = os.path.join(jobs_root, name)
             if os.path.isdir(path):
                 subprocess.run(["/bin/rm", "-rf", path], check=False)
-                removed += 1
 
     os.makedirs(jobs_root, exist_ok=True)
     return removed
@@ -422,8 +568,19 @@ def purge_jobs(jobs_root):
 def now_job_ids():
     now = datetime.datetime.now()
     job_id       = now.strftime("%Y%m%d_%H%M%S")
-    job_id_short = now.strftime("%H%M_%m%d")
+    # Seconds in the short id too: two launches in one minute gave two Write nodes the same
+    # name, Flame renamed the second (_1) and its source .clip landed under the wrong name.
+    job_id_short = now.strftime("%H%M%S_%m%d")
     return job_id, job_id_short
+
+
+# One job name for the compass and the Cancel window, so the artist can match them by eye:
+# "BCE_CleanPlate305" + 20261108_154455 -> "CleanPlate305_154455". "BCE" is dropped (the node
+# beside it already says so); the launch time to the second keeps two jobs from one node apart.
+# Underscores only: Flame turns spaces and colons in a node name into "_".
+def job_label(node_name, job_id):
+    name = node_name[3:].lstrip("_ ") if node_name.startswith("BCE") else node_name
+    return f"{name}_{job_id[9:15]}".lstrip("_")
 
 
 # Build a new job folder structure and job metadata dict
@@ -571,6 +728,18 @@ def render_write_node(node):
 
 # Return the BCE Matchbox node matching shader_name from the Flame selection
 # Consumes Flame selection and shader name; returns PyNode or None
+# The BCE node's prompt is its Note, from the saved Matchbox setup XML.
+# Flame 2027 wraps it in CDATA (<Note><![CDATA[man, gun]]></Note>); plain text is XML-escaped.
+# Consumes setup XML text; returns the prompt string
+def read_note(xml):
+    m = re.search(r"<Note>(.*?)</Note>", xml, re.DOTALL)
+    if not m:
+        return ""
+    text = m.group(1).strip()
+    cdata = re.fullmatch(r"<!\[CDATA\[(.*)\]\]>", text, re.DOTALL)
+    return cdata.group(1).strip() if cdata else html.unescape(text)
+
+
 def find_matchbox_node(selection, shader_name):
     for obj in (selection or []):
         if not isinstance(obj, flame.PyNode):
@@ -595,16 +764,16 @@ def _transport_is_current(transport_path, source_dir):
     if not os.path.isfile(transport_path):
         return False
 
-    jpgs = [
+    tifs = [
         name for name in os.listdir(source_dir)
-        if name.lower().endswith(".jpg")
+        if name.lower().endswith(".tif")
     ]
-    if not jpgs:
+    if not tifs:
         return True
 
     transport_mtime = os.path.getmtime(transport_path)
 
-    for name in jpgs:
+    for name in tifs:
         path = os.path.join(source_dir, name)
         if os.path.isfile(path) and os.path.getmtime(path) > transport_mtime:
             return False
@@ -612,14 +781,14 @@ def _transport_is_current(transport_path, source_dir):
     return True
 
 
-# Build the ffmpeg transport movie from the JPEG source sequence
+# Build the ffmpeg transport movie from the TIFF source sequence
 # Consumes job_dir, manifest, fps; returns transport movie path
 def build_transport_movie(job_dir, manifest, fps, fps_arg=None):
     source_dir = os.path.join(job_dir, "source_frame")
     transport_path = _transport_movie_path(job_dir, manifest)
     files = manifest.get("files") or {}
     source_name_base = files.get("source")
-    pattern = os.path.join(source_dir, f"{source_name_base}.%04d.jpg")
+    pattern = os.path.join(source_dir, f"{source_name_base}.%04d.tif")
 
     if _transport_is_current(transport_path, source_dir):
         dbg(f"SAM transport movie exists: {transport_path}")
@@ -628,18 +797,24 @@ def build_transport_movie(job_dir, manifest, fps, fps_arg=None):
     if not os.path.isdir(source_dir):
         raise RuntimeError(f"source_frame dir missing: {source_dir}")
 
-    jpgs = [name for name in os.listdir(source_dir) if name.lower().endswith(".jpg")]
-    if not jpgs:
-        raise RuntimeError(f"source JPEG sequence not found: {source_dir}")
+    tifs = [name for name in os.listdir(source_dir) if name.lower().endswith(".tif")]
+    if not tifs:
+        raise RuntimeError(f"source TIFF sequence not found: {source_dir}")
+
+    # Flame numbers the TIFFs by Batch frame (a range can start past frame 1); ffmpeg only looks
+    # for a first frame between 0 and 4 unless told where to start.
+    first = min(int(m.group(1)) for name in tifs if (m := re.search(r"\.(\d+)\.tif$", name, re.IGNORECASE)))
 
     cmd = [
         "ffmpeg",
         "-y",
         "-framerate", str(fps_arg or float(fps)),
+        "-start_number", str(first),
         "-i", pattern,
         "-c:v", "libx264",
-        "-crf", "18",
-        "-pix_fmt", "yuv420p",
+        # Fine detail needs this: at crf 18 4:2:0 SAM lost a thin rope. About 3x the size, still small.
+        "-crf", "8",
+        "-pix_fmt", "yuv444p",
         "-movflags", "+faststart",
         transport_path,
     ]
@@ -663,11 +838,11 @@ def build_transport_movie(job_dir, manifest, fps, fps_arg=None):
 
     deleted = 0
     for name in os.listdir(source_dir):
-        if name.lower().endswith(".jpg"):
+        if name.lower().endswith(".tif"):
             os.remove(os.path.join(source_dir, name))
             deleted += 1
 
-    dbg(f"deleted {deleted} SAM source JPEG frame(s)")
+    dbg(f"deleted {deleted} SAM source TIFF frame(s)")
 
     dbg(f"SAM transport ready: {transport_path}")
     return transport_path
@@ -683,10 +858,10 @@ def check_files(job_dir):
     manifest_path = os.path.join(job_dir, "manifest.json")
     if not os.path.isfile(manifest_path):
         flame.messages.show_in_dialog(
-            title="BCE Launch",
-            message="Job folder is missing required files.\n\n"
+            title="BCE",
+            message="This job's folder is gone or incomplete (purged or deleted?).\n\n"
                     "manifest.json not found.\n\n"
-                    "Re-run BCE Prepare.",
+                    "Run Launch AI Workflow on the BCE node to start a new job.",
             type="error",
             buttons=["Close"],
         )
@@ -695,10 +870,10 @@ def check_files(job_dir):
     comfy_dir = os.path.join(job_dir, "comfy")
     if not os.path.isdir(comfy_dir):
         flame.messages.show_in_dialog(
-            title="BCE Launch",
-            message="Job folder is missing required files.\n\n"
+            title="BCE",
+            message="This job's folder is gone or incomplete (purged or deleted?).\n\n"
                     "comfy/ folder not found.\n\n"
-                    "Re-run BCE Prepare.",
+                    "Run Launch AI Workflow on the BCE node to start a new job.",
             type="error",
             buttons=["Close"],
         )
@@ -712,10 +887,10 @@ def check_files(job_dir):
 
     if not api_json:
         flame.messages.show_in_dialog(
-            title="BCE Launch",
-            message="Job folder is missing required files.\n\n"
+            title="BCE",
+            message="This job's folder is gone or incomplete (purged or deleted?).\n\n"
                     "No *_API.json found in comfy/.\n\n"
-                    "Re-run BCE Prepare.",
+                    "Run Launch AI Workflow on the BCE node to start a new job.",
             type="error",
             buttons=["Close"],
         )
@@ -867,12 +1042,23 @@ def add_write_branch(
     source_has_matte=False,
     freeze_current_frame=True,
     include_frame_in_mux_name=True,
+    compass_name=None,
 ):
     src = prep["src"]
     frame = prep["frame"]
     patched_template_path = prep["patched_template_path"]
 
     existing = [str(n.name)[1:-1] for n in flame.batch.nodes]
+
+    # Compass name, worked out first so earlier jobs from this node can be counted (see below).
+    # The node's own name is the artist's, so it's left alone; a renamed node keeps its name.
+    label = compass_name or job_label(str(src.name).strip("'\""), job_id)
+    node_label = label.rsplit("_", 1)[0]
+
+    # A relaunch with the last job's branch still in Batch would land right on top of it:
+    # step each new branch down by one branch height per earlier compass from this node.
+    earlier_jobs = sum(1 for name in existing if name.startswith(node_label + "_"))
+    branch_drop = 250 * earlier_jobs
 
     mux = flame.batch.create_node("Mux")
 
@@ -896,13 +1082,19 @@ def add_write_branch(
     existing.append(str(mux.name)[1:-1])
 
     mux.pos_x.set_value(src.pos_x.get_value() + 150)
-    mux.pos_y.set_value(src.pos_y.get_value())
+    mux.pos_y.set_value(src.pos_y.get_value() - branch_drop)
 
     mux.before_range = "Repeat First"
     mux.after_range = "Repeat Last"
 
     write_node = flame.batch.create_node("Write File")
     write_node.load_node_setup(patched_template_path)
+
+    # Flame resets EXR compression to RLE when it loads a Write node setup (2023, and
+    # 2024.1 confirmed: bce_wf_exr says PIZ, the frames came out RLE). Set it by name instead.
+    if write_node.file_type.get_value() == "OpenEXR":
+        write_node.compress = True
+        write_node.compress_mode = "PIZ"
 
     flame.batch.connect_nodes(mux, "Default", write_node, "Default")
 
@@ -919,7 +1111,9 @@ def add_write_branch(
     if not comp:
         return {"mux": mux, "write": write_node, "compass": None}
 
-    comp.name = f"BCE Launch {job_id}"
+    # Named after the BCE node so a Batch full of jobs reads by node; find_compass_for_job finds
+    # it again by the launch time in the name (artists may add text around it).
+    comp.name = label
     comp.colour = BCE_COLOR_PREP
     comp.width += 100
     comp.pos_x -= 50
@@ -1171,7 +1365,7 @@ def read_api_io_exts(api_json):
             load_type = str(n_load.get("class_type") or "")
             if load_type == "LoadEXR":
                 src_ext = "exr"
-            elif "RadianceDigitalCinemaRead" in load_type:
+            elif "RadianceDigitalCinemaRead" in load_type or load_type == "BCELoadFrames":
                 src_ext = "exr"
             elif load_type == "LoadImage":
                 src_ext = "tif"
@@ -1185,6 +1379,8 @@ def read_api_io_exts(api_json):
                 out_ext = "exr"
             elif save_type == "SaveImage":
                 out_ext = "png"
+            elif save_type == "SaveImageAdvanced":
+                out_ext = (n_save.get("inputs") or {}).get("format") or "png"
 
     except Exception:
         pass
@@ -1215,13 +1411,9 @@ def build_result_size(src_w, src_h, out_w, out_h, x_offset=0.0, y_offset=0.0):
     }
 
 
-# Compute result sizing from manifest geometry
-# Consumes job dir, manifest, and API JSON; returns result_size dict
-def compute_result_size(job_dir, manifest, api_json):
-    job_id_short = manifest.get("job_id_short")
-    if not job_id_short:
-        raise RuntimeError("missing job_id_short")
-
+# Read the size of the rendered source frame on disk
+# Consumes job dir, manifest, and API JSON; returns (width, height)
+def source_plate_size(job_dir, manifest, api_json):
     files = manifest.get("files") or {}
     source_name_base = files.get("source")
     if not source_name_base:
@@ -1240,11 +1432,22 @@ def compute_result_size(job_dir, manifest, api_json):
         "source_frame",
         f"{source_name_base}.0001.{src_ext}",
     )
+    # Whole-clip jobs write the Batch range, which may not start at frame 1.
+    if not os.path.exists(src_plate):
+        frames = sorted(glob.glob(os.path.join(job_dir, "source_frame", f"{source_name_base}.*.{src_ext}")))
+        if frames:
+            src_plate = frames[0]
 
     src_w, src_h = read_image_size(src_plate)
     if not (src_w and src_h):
         raise RuntimeError(f"could not read source size: {src_plate}")
+    return int(src_w), int(src_h)
 
+
+# Compute result sizing from manifest geometry and the source size.
+# Before the source render the size comes from the Matchbox setup; after it, from the EXR on disk.
+# Consumes manifest and source width/height; returns result_size dict
+def compute_result_size(manifest, src_w, src_h):
     policy = manifest.get("geometry") or {"mode": "same_as_source"}
     mode = str(policy.get("mode") or "same_as_source")
 
@@ -1293,38 +1496,353 @@ def compute_result_size(job_dir, manifest, api_json):
 
 
 # Show the launch confirmation, with result-size context when available
-# Consumes optional result_size, node label, backend note; returns selected dialog button
-def launch_dialog(result_size=None, node_name="BCE", launch_note=""):
+# Consumes optional result_size, node label, backend mode; returns selected dialog button
+def launch_dialog(result_size=None, node_name="BCE", mode="local", lines=None, build=False):
+    # Say where the job is about to render: the machine for local/LAN, which cloud otherwise.
+    # Light on the word "Comfy": it scares artists.
+    # On cloud, whole-clip (LTX) jobs go to our Build deployment, stills to stock Comfy Cloud
+    # (same rule as the runner: manifest has a "clip" block).
+    # Name the target, so it's clear which of the two clouds (and bills) this job uses.
+    cfg = load_config()
+    if mode == "cloud" and build:
+        # First deployment in the list; the runner falls back to the next one only if no GPU is free.
+        first = str(cfg.get("cloud_deployment_id") or "").split(",")[0].strip()
+        # Short id, as the Deploy page shows it (dep-1a2b3c4d); the full URL is in the runner log.
+        backend = f"Cloud: your Build ({first.split('//')[-1].split('.')[0][:12]})"
+    elif mode == "cloud":
+        backend = f"Cloud: {str(cfg.get('cloud_url') or DEFAULT_CLOUD_URL).split('//')[-1].rstrip('/')}"
+    elif mode == "lan":
+        backend = f"{str(cfg.get('lan_host', '')).strip()} (LAN)"
+    else:
+        backend = f"{socket.gethostname().split('.')[0]} (local)"
+
+    # Orange bold for what needs a second look: WARNING lines, and an Outpaint that adds nothing
+    orange = '<span style="color: rgb(240, 160, 32); font-weight: bold;">{}</span>'
+
+    message = ""
     if result_size is not None:
         if result_size.get("same_size"):
-            size_line = "           RESULT SIZE UNCHANGED\n\n"
+            message += orange.format("RESULT SIZE UNCHANGED!") + "\n\n"
         else:
-            size_line = f"           ADDING {float(result_size.get('mp_delta', 0.0)):+.2f} MegaPixels \n\n"
+            message += f"ADDING {float(result_size.get('mp_delta', 0.0)):+.2f} MegaPixels\n\n"
 
+        src_w = int(result_size.get("src_w") or 0)
+        src_h = int(result_size.get("src_h") or 0)
         out_w = int(result_size.get("out_w") or 0)
         out_h = int(result_size.get("out_h") or 0)
-        message = (
-            size_line +
-            f"{node_name} result: {out_w}×{out_h}\n\n" +
-            "About to start BCE backend.\n\n" +
-            launch_note +
-            "\n\n\n"
-            "Proceed?"
-        )
+        message += html.escape(f"{node_name}: {src_w}×{src_h}  →  {out_w}×{out_h}") + "\n\n"
     else:
-        message = (
-            "About to start BCE backend.\n\n" +
-            launch_note +
-            "\n\n\n"
-            "Proceed?"
-        )
+        message += html.escape(f"BCE {node_name}") + "\n\n"
 
-    return flame.messages.show_in_dialog(
-        title="BCE Launch",
-        message=message,
-        type="warning",
-        buttons=["Cancel","Launch"],
-    )
+    # Category lines (frames, model padding, warnings) from the node's prepare
+    for line in lines or []:
+        if "WARNING" in line:
+            message += orange.format(html.escape(line)) + "\n"
+        else:
+            message += html.escape(line) + "\n"
+    if lines:
+        message += "\n"
+
+    message += f"Rendering on {html.escape(backend)}\n\n\nProceed?"
+
+    # Our own small Qt dialog, not flame.messages.show_in_dialog: Flame's dialog is plain text
+    # only (tested 2027), so it can't colour the warnings. Returns "Launch" or "Cancel" the same way.
+    # Enter = Launch (artists slam Enter); Esc or closing the window = Cancel.
+    pressed = {"button": "Cancel"}
+    window = ui.QtWidgets.QDialog()
+    window.setWindowTitle("BCE Launch")
+    window.setWindowFlags(window.windowFlags() | ui.QtCore.Qt.WindowStaysOnTopHint)
+    window.setStyleSheet("QDialog { background-color: rgb(36, 36, 36); }")
+
+    def press(button):
+        pressed["button"] = button
+        window.close()
+
+    # white-space: pre keeps the line breaks.
+    # Rich text ignores the window's font, so name it here too.
+    text = ui.QtWidgets.QLabel(f'<div style="white-space: pre; font-family: {ui.PYFLAME_FONT};">{message}</div>')
+    text.setStyleSheet(f"color: {ui.Color.TEXT_BRIGHT.value};")
+
+    cancel_btn = ui.PyFlameButton(text="Cancel", connect=lambda: press("Cancel"), width=110, max_width=False)
+    launch_btn = ui.PyFlameButton(text="Launch", connect=lambda: press("Launch"), width=110, max_width=False, color=ui.Color.BLUE)
+    cancel_btn.setAutoDefault(False)
+    launch_btn.setDefault(True)
+
+    buttons = ui.QtWidgets.QHBoxLayout()
+    buttons.addStretch()
+    buttons.addWidget(cancel_btn)
+    buttons.addWidget(launch_btn)
+
+    layout = ui.QtWidgets.QVBoxLayout(window)
+    layout.setContentsMargins(24, 20, 24, 16)
+    layout.addWidget(text)
+    layout.addSpacing(10)
+    layout.addLayout(buttons)
+
+    window.exec()
+
+    return pressed["button"]
+
+
+# Launch dialog lines for a whole-clip (video) node: frame range, 8n+1 padding, model size, limits.
+# The LTX numbers are passed in by the category file; SAM passes none and gets the frames line only.
+# frames_limit_from: "model's" when the card sets the limit, "tested" when it's only as far as we've gone.
+# Over a limit is a WARNING line, never a refusal: the artist may want to try.
+# Consumes manifest clip dict and where the range came from; returns list of lines
+def clip_dialog_lines(clip, range_from, size_multiple=0, max_w=0, max_h=0, max_frames=0, frames_limit_from="model's"):
+    w, h = int(clip["width"]), int(clip["height"])
+    start, frames, sent = int(clip["start"]), int(clip["frames"]), int(clip["frames_sent"])
+
+    lines = [f"Range {start}-{start + frames - 1} ({frames}) from the {range_from}"]
+
+    # LTX works in blocks of 8 frames plus 1 to start ('8n+1'); the Usage window explains it.
+    blocks = (sent - 1) // 8
+    if sent != frames:
+        lines.append(f"Frames {blocks} blocks ({sent}), {sent - frames} tails added, dropped on import")
+    elif max_frames:
+        lines.append(f"Frames {blocks} blocks ({sent}), no tails added")
+
+    if size_multiple:
+        m = size_multiple
+        pw, ph = w + (-w % m), h + (-h % m)
+        if (pw, ph) != (w, h):
+            lines.append(f"Size {w}×{h} padded to {pw}×{ph} (÷{m}), cropped back")
+        else:
+            lines.append(f"Size {w}×{h} (÷{m}), no padding")
+
+    # One WARNING line per limit, then one generic line: the artist knows what they sent.
+    over = []
+    if max_w and (w > max_w or h > max_h):
+        over.append(f"WARNING: {w}×{h} is over the model's {max_w}×{max_h}.")
+    if max_frames and frames > max_frames:
+        over.append(f"WARNING: {frames} frames is over the {frames_limit_from} {max_frames}.")
+    if over:
+        lines.append("\n" + "\n".join(over) + "\nThe farther past the model's limits, the more unpredictable the results.\n"
+                     "\nConsider splitting and/or cropping for better results.")
+
+    return lines
+
+
+# Turn a usage file (docs/usage/<shader>.md) into the Usage window's HTML.
+# Line starts: "# " title, "## " section, "! " key line (steps, prompt style), "> " example prompt,
+# "- " note; [text](url) is a link.
+# "## template N: name" sections are per template. The node's selected one goes first and only its
+# key lines and examples get the coloured band, so which-one-do-I-want reads at a glance.
+# Consumes file text and the node's popup position; returns HTML
+def usage_html(text, template_index=None):
+    blocks = re.split(r"(?m)^(?=## )", text)
+    intro, sections = blocks[0], blocks[1:]
+
+    templates = [b for b in sections if b.startswith("## template ")]
+    others = [b for b in sections if not b.startswith("## template ")]
+    selected_start = f"## template {template_index}:"
+    templates.sort(key=lambda b: not b.startswith(selected_start))
+
+    band = "background-color: rgb(44, 54, 68); margin-top: 0px; margin-bottom: 0px; text-indent: 8px;"
+
+    out = []
+    highlight = True
+    lines = [line.strip() for line in "".join([intro] + templates + others).splitlines()]
+    for i, line in enumerate(lines):
+        safe = html.escape(line, quote=False)
+        safe = re.sub(r"\[(.+?)\]\((.+?)\)", r'<a style="color: rgb(90, 160, 220);" href="\2">\1</a>', safe)
+
+        if line.startswith("# "):
+            out.append(f'<p style="font-size: 18px; font-weight: bold; color: {ui.Color.TEXT_SELECTED.value}; margin-bottom: 2px;">{safe[2:]}</p>')
+        elif line.startswith("## "):
+            highlight = line.startswith(selected_start) or not line.startswith("## template ")
+            title = re.sub(r"^## template \d+: ", "", safe) if line.startswith("## template ") else safe[3:]
+            out.append(f'<p style="font-size: 15px; font-weight: bold; color: {ui.Color.TEXT_SELECTED.value}; margin-top: 16px; margin-bottom: 3px;">{title}</p>')
+        elif line.startswith("! "):
+            style = f"font-size: 16px; font-weight: bold; color: rgb(235, 235, 235); {band}" if highlight else "margin-top: 2px; margin-bottom: 2px;"
+            out.append(f'<p style="{style}">{safe[2:]}</p>')
+        elif line.startswith("> "):  # escaped "> " is 5 characters
+            style = f"font-size: 16px; font-weight: bold; font-style: italic; color: rgb(235, 235, 235); {band}" if highlight else "margin-left: 16px; margin-top: 2px; margin-bottom: 2px;"
+            # A thin strip of band above and below a run of examples, so they don't sit squashed
+            # between the bold key lines.
+            spacer = f'<p style="font-size: 4px; {band}">&nbsp;</p>' if highlight else ""
+            above = spacer if i == 0 or not lines[i - 1].startswith("> ") else ""
+            below = spacer if i + 1 == len(lines) or not lines[i + 1].startswith("> ") else ""
+            out.append(f'{above}<p style="{style}">{safe[5:]}</p>{below}')
+        elif line.startswith("- "):
+            out.append(f'<p style="margin-left: 16px; margin-top: 2px; margin-bottom: 2px;">&bull; {safe[2:]}</p>')
+        elif line:
+            out.append(f'<p style="margin-top: 2px; margin-bottom: 2px;">{safe}</p>')
+
+    return "\n".join(out)
+
+
+# Read a node's current Matchbox values without a job: the setup is only needed for a moment.
+# Consumes node and the category's setup reader; returns the reader's parameter dict
+def read_node_now(node, reader):
+    folder = tempfile.mkdtemp(prefix="bce_usage_")
+    try:
+        path = os.path.join(folder, "setup.matchbox_node")
+        node.save_node_setup(path)
+        return reader(path)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+# The node's Usage window: what the artist just forgot, one right-click away.
+# Stays up until closed (exec, like the launch dialog): a floating window sinks under Flame on the
+# first click back in the UI. Enter or Esc closes it; text can be selected and copied first.
+# Consumes shader name (names the file) and the node's popup position, if the node has one
+def usage_dialog(shader_name, template_index=None):
+    path = os.path.join(BCE_HOME, "docs", "usage", shader_name.replace(" ", "_") + ".md")
+    if not os.path.isfile(path):
+        msg(f"No usage notes for {shader_name}: {path}", "warning", 8)
+        return
+
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+
+    window = ui.QtWidgets.QDialog()
+    window.setWindowTitle(f"{shader_name} Usage")
+    window.setWindowFlags(window.windowFlags() | ui.QtCore.Qt.WindowStaysOnTopHint)
+    window.setStyleSheet("QDialog { background-color: rgb(36, 36, 36); }")
+
+    browser = ui.QtWidgets.QTextBrowser()
+    browser.setOpenExternalLinks(True)
+    browser.setFrameStyle(0)
+    browser.setStyleSheet(f"background-color: rgb(36, 36, 36); color: {ui.Color.TEXT_BRIGHT.value}; font-family: {ui.PYFLAME_FONT}; font-size: 14px;")
+    browser.setHtml(usage_html(text, template_index))
+
+    # Tall enough to need no scrolling on a normal page; long notes scroll
+    width = 620
+    browser.ensurePolished()
+    browser.document().setTextWidth(width)
+    height = min(int(browser.document().size().height()) + 24, 860)
+
+    layout = ui.QtWidgets.QVBoxLayout(window)
+    layout.setContentsMargins(24, 16, 24, 16)
+    layout.addWidget(browser)
+
+    close_btn = ui.PyFlameButton(text="Close", connect=window.close, width=110, max_width=False, color=ui.Color.BLUE)
+    close_btn.setDefault(True)
+    layout.addSpacing(10)
+    layout.addWidget(close_btn, alignment=ui.QtCore.Qt.AlignHCenter)
+
+    window.resize(width + 48, height + 80)
+    close_btn.setFocus()
+    window.exec()
+
+
+# Ask before anything lands in Batch (called by each category's prepare_job, before its Write branch).
+# Cancel, or a backend that isn't ready, removes the new job folder so nothing is left behind.
+# Consumes new job + manifest (settings hold the Matchbox size); returns True to go ahead
+def confirm_launch(job, manifest, node_name="BCE", show_size=True, lines=None):
+    mode = job["cfg"].get("backend_mode", "local")
+
+    result_size = None
+    settings = manifest.get("settings") or {}
+    w = int(settings.get("width") or 0)
+    h = int(settings.get("height") or 0)
+    if show_size and w and h:
+        result_size = compute_result_size(manifest, w, h)
+
+    # Still nodes: each iteration is one version (next seed) on its own frame of the result clip
+    iterations = settings.get("iterations")
+    if iterations and not manifest.get("clip"):
+        n = int(iterations)
+        lines = [f"Iterations {n}: {n} version{'s' if n != 1 else ''}, one per frame of the result clip (seed +1 each)"] + (lines or [])
+
+    if preflight_backend(mode) and launch_dialog(result_size, node_name, mode, lines, build=bool(manifest.get("clip"))) == "Launch":
+        return True
+
+    msg("launch cancelled", "info", 5)
+    shutil.rmtree(job["job_dir"], ignore_errors=True)
+    return False
+
+
+# Launch a prepared job: render source, write result OpenClip, start backend.
+# The artist already said Launch in confirm_launch, before the Write branch was built.
+# A relaunch is just Launch AI Workflow on the BCE node again (a new job).
+# Consumes job dir and its source Write node; mutates Batch compass state
+def launch_job(job_dir, node):
+    try:
+        job_id = os.path.basename(job_dir)
+        dbg(f"launch node={str(getattr(node, 'name', ''))} job_dir={job_dir}")
+
+        manifest_path, api_json = check_files(job_dir)
+        if not manifest_path:
+            return
+
+        cfg = load_config()
+
+        # The dialog's size came from the Matchbox setup (the source Write is fed by the BCE node);
+        # checked against the rendered frame below.
+        manifest = load_manifest(manifest_path)
+        settings = manifest.get("settings") or {}
+        planned_w = int(settings.get("width") or 0)
+        planned_h = int(settings.get("height") or 0)
+
+        # 1) render source write node (writes source_frame plate + .clip)
+        render_write_node(node)
+
+        # An empty input (Flame has already yelled about it) or a bad Write ends here,
+        # rather than as a missing-file error further down.
+        files = manifest.get("files") or {}
+        src_clip = os.path.join(job_dir, "source_frame", f"{files.get('source')}.clip")
+        if not _wait_for_file(src_clip):
+            msg(f"source render wrote nothing: check what feeds the BCE node. Write node: {node.name}", "error", 15)
+            set_compass_color_for_job(job_id, BCE_COLOR_FAILED)
+            return
+
+        # Flame leaves the tag out of the .clip for an Unknown source.
+        with open(src_clip, "r", encoding="utf-8") as f:
+            tag = re.search(r"<colourSpace[^>]*>([^<]*)<", f.read())
+        tag = tag.group(1).strip() if tag else ""
+        if tag.lower() in ("", "unknown"):
+            msg("!! WARNING: the source going out is tagged Unknown, and the result will be too. Tag it before the BCE node if you know what it is.", "warning", 20)
+        elif manifest.get("warn_linear") and any(word in tag.lower() for word in ("linear", "acescg", "aces2065")):
+            msg(f"!! WARNING: the source is tagged {tag}. This model wants Rec.709 or ACEScct in, linear comes back with lifted shadows and shifted colour. Convert before the BCE node, or Cancel AI Workflow.", "warning", 20)
+
+        # 2) result size from the real source frame, and the result OpenClip
+        job_id_short = manifest.get("job_id_short")
+        iters = int(((manifest.get("settings") or {}).get("iterations")) or 1)
+        files = manifest.get("files") or {}
+        source_name_base = files.get("source")
+        result_name_base = files.get("result")
+
+        # Whole-clip jobs (LTX): the result is one frame per source frame, not one per iteration.
+        # fps comes from the freshly rendered source .clip; the runner patches it into [BCE:FPS].
+        clip = manifest.get("clip")
+        if clip:
+            iters = int(clip["frames"])
+            src_clip = os.path.join(job_dir, "source_frame", f"{source_name_base}.clip")
+            fps, _fps_arg = read_clip_rate(src_clip)
+            clip["fps"] = math.trunc(fps * 1000) / 1000
+            save_manifest(manifest_path, manifest)
+
+        src_w, src_h = source_plate_size(job_dir, manifest, api_json)
+        if (src_w, src_h) != (planned_w, planned_h):
+            msg(f"WARNING: source rendered at {src_w}x{src_h}, the dialog said {planned_w}x{planned_h}. Using {src_w}x{src_h}.", "warning", 15)
+        result_size = compute_result_size(manifest, src_w, src_h)
+
+        result_clip = write_result_openclip(
+            job_dir,
+            job_id_short,
+            iters,
+            api_json,
+            ext="exr",
+            node_name="BCE",
+            result_size=result_size,
+            source_name_base=source_name_base,
+            result_name_base=result_name_base,
+        )
+        if not result_clip:
+            msg("launch stopped: result OpenClip was not created", "error", 8)
+            return
+
+        # 3) launch backend runner
+        if not run_backend(api_json, cfg):
+            return
+
+        set_compass_color_for_job(job_id, BCE_COLOR_LAUNCHED)
+
+    except Exception as e:
+        msg(f"launch failed: {e}", "error", 10)
 
 
 #-------------------------------------
@@ -1385,7 +1903,7 @@ def read_clip_rate(clip_path):
 
 # Render source, build transport movie, and start backend for a video job
 # Consumes selection and meta key; drives render, ffmpeg, and runner
-def launch_video_transport_job(selection, meta_key="sam", require_cloud=False, label="SAM"):
+def launch_video_transport_job(selection, meta_key="sam", require_cloud=False, label="SAM", confirmed=False):
     try:
         job_id, job_dir, node = get_job_id(selection)
         if not job_dir:
@@ -1412,6 +1930,11 @@ def launch_video_transport_job(selection, meta_key="sam", require_cloud=False, l
             msg(f"{label} manifest missing files.source", "error", 8)
             return
 
+        # Confirm before the source render, so a Cancel costs nothing.
+        if not confirmed and launch_dialog(None, label, render_mode) != "Launch":
+            msg("launch cancelled", "info", 5)
+            return
+
         transport_path = _transport_movie_path(job_dir, manifest)
         source_dir = os.path.join(job_dir, "source_frame")
         if not _transport_is_current(transport_path, source_dir):
@@ -1436,7 +1959,27 @@ def launch_video_transport_job(selection, meta_key="sam", require_cloud=False, l
         manifest.setdefault(meta_key, {})["transport_path"] = transport_path
         save_manifest(manifest_path, manifest)
 
-        if not run_backend(api_json, cfg, node_name=label):
+        # SAM Mask comes back as a PNG sequence, one per source frame: the result .clip
+        # (made from the source .clip, so it keeps its rate) is what Results Import loads.
+        sam = manifest.get(meta_key) or {}
+        if sam.get("next_action") == "render":
+            settings = manifest.get("settings") or {}
+            result_clip = write_result_openclip(
+                job_dir,
+                manifest.get("job_id_short"),
+                int(sam["frames"]),
+                api_json,
+                ext="png",
+                node_name=label,
+                result_size={"out_w": settings.get("width"), "out_h": settings.get("height")},
+                source_name_base=source_name_base,
+                result_name_base=files.get("result"),
+            )
+            if not result_clip:
+                msg("launch stopped: result OpenClip was not created", "error", 8)
+                return
+
+        if not run_backend(api_json, cfg):
             return
 
         set_compass_color_for_job(job_id, BCE_COLOR_LAUNCHED)
@@ -1520,6 +2063,15 @@ def write_result_openclip(
         flags=re.DOTALL
     )
 
+    # Flame writes no colourSpace at all for an Unknown source, and a .clip with no tag imports as
+    # the project default (ACEScg here). The result gets the tag of what went out, so say Unknown.
+    if "<colourSpace" not in xml:
+        xml = re.sub(
+            r'(\s*)<fieldDominance',
+            lambda m: f'{m.group(1)}<colourSpace type="string">Unknown</colourSpace>{m.group(1)}<fieldDominance',
+            xml
+        )
+
     os.makedirs(os.path.dirname(dst_clip), exist_ok=True)
     with open(dst_clip, "w", encoding="utf-8") as f:
         f.write(xml)
@@ -1532,6 +2084,17 @@ def write_result_openclip(
 # Result import
 #-------------------------------------
 
+# Results Import on a job with no result: say whether it failed or is still going
+# Consumes job dir; shows a message
+def job_not_ready(job_dir):
+    failed_flag = os.path.join(job_dir, "comfy", "failed.flag")
+    if os.path.exists(failed_flag):
+        with open(failed_flag, "r", encoding="utf-8") as f:
+            msg(f"this job failed: {f.read().strip()}. Log: {os.path.join(job_dir, 'comfy', 'runner.log')}", "error", 15)
+    else:
+        msg("not ready: no result yet", "info", 5)
+
+
 # Import completed BCE result clip and update job compass state
 # Consumes selection/result_size; imports clip and mutates compass colour
 def import_result(selection, node_name="BCE", result_size=None):
@@ -1541,7 +2104,7 @@ def import_result(selection, node_name="BCE", result_size=None):
 
     done_flag = os.path.join(job_dir, "comfy", "done.flag")
     if not os.path.exists(done_flag):
-        msg("not ready (no done.flag)", "info", 5)
+        job_not_ready(job_dir)
         return
 
     manifest_path = os.path.join(job_dir, "manifest.json")
@@ -1620,12 +2183,45 @@ def _tcp_listening(host, port, timeout_s=1.0):
 # Check the selected backend is in a sane state before starting/submitting
 # Verify the configured backend is reachable before launch
 # Consumes render mode; shows error and returns False if not ready
+# Count live local BCE jobs (waiting or running) from the runners' tickets in .local_queue
+# Same liveness test as bce_runner.runner_alive: an old pid after a reboot isn't a runner.
+def local_queue_count(cfg):
+    queue_dir = os.path.join(cfg.get("work_root", DEFAULT_WORK_ROOT), ".local_queue")
+    if not os.path.isdir(queue_dir):
+        return 0
+    count = 0
+    for name in os.listdir(queue_dir):
+        try:
+            with open(os.path.join(queue_dir, name), "r", encoding="utf-8") as f:
+                pid = int(json.load(f)["pid"])
+            os.kill(pid, 0)
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                count += b"bce_runner" in f.read()
+        except Exception:
+            continue
+    return count
+
+
 def preflight_backend(render_mode):
     cfg = load_config()
     mode = (render_mode or cfg.get("backend_mode") or DEFAULT_BACKEND_MODE).strip().lower()
 
     if mode == "local":
-        if _tcp_listening("127.0.0.1", 8188, timeout_s=0.5):
+        if not cfg.get("comfy_root") or not cfg.get("comfy_py"):
+            msg(
+                "Local backend is not configured.\n"
+                "Open BCE Config and set Comfy Root and Comfy Python.",
+                "error",
+                8,
+            )
+            return False
+        # Local jobs queue in the runner (bce_runner.wait_local_turn). A busy port with no BCE job
+        # queued is someone's everyday Comfy. The cap (10) stops a lunch-break pile-up on the GPU.
+        queued = local_queue_count(cfg)
+        if queued >= int(cfg.get("local_queue_max", 10)):
+            msg(f"Local queue is full: {queued} BCE jobs waiting or running. Let some finish, or Cancel AI Workflow.", "error", 10)
+            return False
+        if not queued and _tcp_listening("127.0.0.1", 8188, timeout_s=0.5):
             msg("Local ComfyUI is already using port 8188.", "error", 8)
             msg("Close the existing ComfyUI process, or restart it cleanly, then try BCE again.", "error", 8)
             return False
@@ -1669,13 +2265,19 @@ def make_unique_name(existing_names, new_name):
 # Locate the launch compass for a prepared job
 # Consumes job_id; returns compass node or None
 def find_compass_for_job(job_id):
+    # The launch time (HHMMSS) anywhere in the name, not touching other digits, so an artist
+    # can add text to the compass ("CleanPlate305_154455 8 steps") and it still goes green.
+    # Compass nodes only: the job's Write node carries the same time in its name.
+    stamp = re.compile(rf"(?<!\d){job_label('', job_id)}(?!\d)")
     for n in flame.batch.nodes:
+        if not isinstance(n, flame.PyCompassNode):
+            continue
         try:
             name = str(n.name)[1:-1]
         except Exception:
             continue
 
-        if job_id in name:
+        if stamp.search(name):
             return n
 
     return None
@@ -1695,49 +2297,26 @@ def set_compass_color_for_job(job_id, colour):
         return False
 
 
-# Confirm launch and start the BCE runner process for the API job
-# Consumes API JSON/config/result_size; writes runner log and spawns backend
-def run_backend(api_json, cfg=None, result_size=None, node_name="BCE"):
+# Start the BCE runner process for the API job (the launch dialog was already answered)
+# Consumes API JSON/config; writes runner log and spawns backend
+def run_backend(api_json, cfg=None):
     if cfg is None:
         cfg = load_config()
 
     mode = cfg.get("backend_mode", "local")
 
-    comfy_root = cfg.get("comfy_root") or cfg.get("comfy_dir") or ""
+    comfy_root = cfg.get("comfy_root") or ""
     comfy_py   = cfg.get("comfy_py") or ""
     runner_py  = cfg.get("runner_py") or RUNNER_PY
 
     cloud_url = str(cfg.get("cloud_url", "")).strip()
     cloud_api_key = str(cfg.get("cloud_api_key", "")).strip()
 
-    if mode == "local":
-        if not comfy_root or not comfy_py:
-            msg(
-                "Local backend is not configured.\n"
-                "Open BCE Config and set Comfy Root and Comfy Python.",
-                "error",
-                8,
-            )
-            return False
-
-    if mode == "cloud":
-        launch_note = "Cloud render will use your configured hosted backend."
-    elif mode == "lan":
-        launch_note = "LAN render will use your configured network render node."
-    else:
-        launch_note = "Local Comfy will tax your GPU."
-
-    resp = launch_dialog(result_size, node_name, launch_note)
-
-    if resp != "Launch":
-        msg("launch cancelled", "info", 5)
-        return False
-
     job_dir = os.path.dirname(os.path.dirname(api_json))
     runner_log = os.path.join(job_dir, "comfy", "runner.log")
 
     dbg("launching BCE runner...")
-    msg("BCE running in background — check Messages for progress", "info", 8)
+    print("[BCE] runner starting in the background", flush=True)
 
     env = os.environ.copy()
     env["BCE_COMFY_ROOT"] = comfy_root
@@ -1747,6 +2326,10 @@ def run_backend(api_json, cfg=None, result_size=None, node_name="BCE"):
     env["BCE_LAN_PORT"] = str(cfg.get("lan_port", "8188")).strip()
     env["BCE_CLOUD_URL"] = cloud_url
     env["BCE_CLOUD_API_KEY"] = cloud_api_key
+    env["BCE_CLOUD_DEPLOYMENT"] = str(cfg.get("cloud_deployment_id", "")).strip()
+    # A sound turned off in Setup reaches the runner as no sound at all.
+    env["BCE_DONE_SOUND"] = str(cfg.get("done_sound", "")).strip() if cfg.get("done_sound_on", True) else ""
+    env["BCE_FAIL_SOUND"] = str(cfg.get("fail_sound", "")).strip() if cfg.get("fail_sound_on", True) else ""
 
     try:
         f = open(runner_log, "w")
@@ -1759,9 +2342,10 @@ def run_backend(api_json, cfg=None, result_size=None, node_name="BCE"):
         f.write(f"[BCE] BCE_LAN_PORT={env['BCE_LAN_PORT']}\n")
         f.write(f"[BCE] BCE_CLOUD_URL={env['BCE_CLOUD_URL']}\n")
         f.write(f"[BCE] BCE_CLOUD_API_KEY={'set' if env['BCE_CLOUD_API_KEY'] else ''}\n")
+        f.write(f"[BCE] BCE_CLOUD_DEPLOYMENT={env['BCE_CLOUD_DEPLOYMENT']}\n")
         f.flush()
 
-        subprocess.Popen(
+        runner = subprocess.Popen(
             [sys.executable, runner_py, api_json],
             env=env,
             cwd=job_dir,
@@ -1770,6 +2354,7 @@ def run_backend(api_json, cfg=None, result_size=None, node_name="BCE"):
         )
 
         dbg("runner started")
+        watch_job(job_dir, runner.pid)
         return True
 
     except Exception as e:
@@ -1778,8 +2363,205 @@ def run_backend(api_json, cfg=None, result_size=None, node_name="BCE"):
 
 
 #-------------------------------------
+# Job watch: progress and done/failed notices
+#-------------------------------------
+
+# The runner stays detached and leaves files in <job>/comfy/: status.txt (latest line), done.flag,
+# failed.flag (the reason). A QTimer reads them here, so Flame hears back without blocking anything.
+# Pattern from logik_backdoor and smart_batch_autosave on the Logik Portal.
+#
+# The timer belongs to the QApplication and keeps its job list as a Qt property, so Refresh Python
+# Hooks finds the same timer again instead of starting a second one and forgetting running jobs.
+JOB_WATCH_NAME = "bce_job_watch"
+JOB_WATCH_MS = 3000
+
+
+# Add a started runner to the watch list
+# Consumes job dir and runner pid; starts the timer if it's idle
+def watch_job(job_dir, pid):
+    manifest = load_manifest(os.path.join(job_dir, "manifest.json"))
+    job = {
+        "dir": job_dir,
+        "pid": pid,
+        "label": job_label(manifest.get("node", "BCE"), manifest.get("job_id", "")),
+        "started": time.time(),
+        "status": "",
+        "warned": 0,
+    }
+
+    app = ui.QtWidgets.QApplication.instance()
+    timer = app.findChild(ui.QtCore.QTimer, JOB_WATCH_NAME)
+    if timer is None:
+        timer = ui.QtCore.QTimer(app)
+        timer.setObjectName(JOB_WATCH_NAME)
+        timer.setInterval(JOB_WATCH_MS)
+    else:
+        timer.timeout.disconnect()  # may be the tick of a module since refreshed
+    timer.timeout.connect(_job_watch_tick)
+
+    timer.setProperty("jobs", json.dumps(json.loads(timer.property("jobs") or "[]") + [job]))
+    timer.start()
+
+
+# Timer tick: check each watched job, keep the ones still running
+# A tick that raises would repeat every few seconds, so errors go to the app log and the tick carries on.
+def _job_watch_tick():
+    try:
+        timer = ui.QtWidgets.QApplication.instance().findChild(ui.QtCore.QTimer, JOB_WATCH_NAME)
+        running = [job for job in json.loads(timer.property("jobs") or "[]") if not _check_job(job)]
+        timer.setProperty("jobs", json.dumps(running))
+        if not running:
+            timer.stop()
+    except Exception as e:
+        print(f"[BCE] job watch: {e}")
+
+
+# Read one job's files and post a notice when something changed
+# Consumes a watch entry (updates its status); returns True when the job is over
+def _check_job(job):
+    comfy_dir = os.path.join(job["dir"], "comfy")
+    runner_log = os.path.join(comfy_dir, "runner.log")
+    label = job["label"]
+    job_id = os.path.basename(job["dir"])
+
+    # Alive is read before the flags: a runner that exits between the two still shows its flag.
+    alive = _runner_alive(job["pid"])
+
+    warnings_path = os.path.join(comfy_dir, "warnings.txt")
+    if os.path.exists(warnings_path):
+        with open(warnings_path, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        for line in lines[job["warned"]:]:
+            _job_notice(job_id, f"!! {label} WARNING: {line}", "warning", 20)
+        job["warned"] = len(lines)
+
+    if os.path.exists(os.path.join(comfy_dir, "done.flag")):
+        took = int(time.time() - job["started"])
+        _job_notice(job_id, f"{label} done in {took // 60}m {took % 60:02d}s. Results Import is ready.", "info", 15, BCE_COLOR_DONE)
+        return True
+
+    # Before failed: a cancelled runner leaves only this flag, and no sound.
+    cancelled_flag = os.path.join(comfy_dir, "cancelled.flag")
+    if os.path.exists(cancelled_flag):
+        with open(cancelled_flag, "r", encoding="utf-8") as f:
+            note = f.read().strip()
+        _job_notice(job_id, f"{label} {note}", "warning", 15, BCE_COLOR_CANCELLED)
+        return True
+
+    failed_flag = os.path.join(comfy_dir, "failed.flag")
+    if os.path.exists(failed_flag):
+        with open(failed_flag, "r", encoding="utf-8") as f:
+            reason = f.read().strip()
+        _job_notice(job_id, f"{label} FAILED: {reason}. Log: {runner_log}", "error", 30, BCE_COLOR_FAILED)
+        return True
+
+    if not alive:
+        _job_notice(job_id, f"{label} stopped without a result. Log: {runner_log}", "error", 30, BCE_COLOR_FAILED)
+        return True
+
+    status_path = os.path.join(comfy_dir, "status.txt")
+    if os.path.exists(status_path):
+        with open(status_path, "r", encoding="utf-8") as f:
+            status = f.read().strip()
+        # Console on a phase change only: "running 82s SamplerCustomAdvanced 2/8" and "running 93s
+        # SamplerCustomAdvanced 4/8" are one phase (numbers ignored), so a job posts ~10 lines,
+        # not one every 10 s. Sampler steps are dropped; runner.log keeps the full heartbeat.
+        # A Build job's "25%" / "50%" / "75%" counts as a new phase, so those do post.
+        phase = " ".join(word for word in status.split() if word.endswith("%") or not any(c.isdigit() for c in word))
+        if status and phase != job.get("phase") and not status.startswith(("BUILD=", "frames=")):
+            job["phase"] = phase
+            job["status"] = " ".join(word for word in status.split() if not re.fullmatch(r"\d+/\d+", word))
+            _job_notice(job_id, f"{label}: {job['status']}", "info", 5)
+
+    return False
+
+
+# True while the runner process runs. waitpid also clears the finished child, so it can't linger
+# as a zombie that still looks alive. Not our child any more (already cleared) = finished.
+def _runner_alive(pid):
+    try:
+        return os.waitpid(pid, os.WNOHANG)[0] == 0
+    except ChildProcessError:
+        return False
+
+
+# Post a notice from Flame's idle loop: flame.* calls from a timer mid-render can take Flame down.
+# A busy Flame shows it a little late. The done and fail sounds come from the runner, right on time.
+def _job_notice(job_id, text, level, timeout, colour=None):
+    def post():
+        msg(text, level, timeout)
+        if colour:
+            set_compass_color_for_job(job_id, colour)
+
+    flame.schedule_idle_event(post)
+
+
+#-------------------------------------
 # Main Menu (Setup)
 #-------------------------------------
+
+# Stop a running job: the runner gets SIGTERM, cancels the prompt where it runs (local Comfy shut
+# down, LAN prompt dropped, Cloud/Build job cancelled) and leaves cancelled.flag for the watcher.
+# Only jobs this Flame launched are known here: the list lives with the job watch timer.
+def cancel_job(selection=None, *args, **kwargs):
+    timer = ui.QtWidgets.QApplication.instance().findChild(ui.QtCore.QTimer, JOB_WATCH_NAME)
+    jobs = json.loads(timer.property("jobs") or "[]") if timer else []
+    jobs = [job for job in jobs if _runner_alive(job["pid"])]
+    if not jobs:
+        msg("no BCE job running", "info", 5)
+        return
+
+    # Our own dialog, not Flame's: Flame's takes three buttons and crams the job names into them.
+    # Per job: a short toggle (lit when picked, like the Setup sound buttons) and the job's name
+    # and last status beside it. A single job comes pre-picked. Esc or closing = keep running.
+    picked = []
+    window = ui.QtWidgets.QDialog()
+    window.setWindowTitle("BCE Cancel AI Workflow")
+    window.setWindowFlags(window.windowFlags() | ui.QtCore.Qt.WindowStaysOnTopHint)
+    window.setStyleSheet("QDialog { background-color: rgb(36, 36, 36); }")
+
+    layout = ui.QtWidgets.QVBoxLayout(window)
+    layout.setSizeConstraint(ui.QtWidgets.QLayout.SizeConstraint.SetFixedSize)  # hug the contents, no empty band
+    layout.setContentsMargins(24, 20, 24, 16)
+    title = ui.QtWidgets.QLabel("Cancel which job?")
+    title.setStyleSheet(f"color: {ui.Color.TEXT_BRIGHT.value};")
+    layout.addWidget(title)
+    layout.addSpacing(6)
+
+    grid = ui.QtWidgets.QGridLayout()
+    grid.setHorizontalSpacing(14)
+    rows = []
+    for i, job in enumerate(jobs):
+        toggle = ui.PyFlamePushButton(text="Cancel", button_checked=len(jobs) == 1, width=90, max_width=False)
+        name = ui.QtWidgets.QLabel(f"{html.escape(job['label'])}&nbsp;&nbsp;&nbsp;<span style=\"color: rgb(150, 150, 150);\">{html.escape(job.get('status') or 'starting')}</span>")
+        name.setStyleSheet(f"color: {ui.Color.TEXT_BRIGHT.value};")
+        grid.addWidget(toggle, i, 0)
+        grid.addWidget(name, i, 1)
+        rows.append((toggle, job))
+    layout.addLayout(grid)
+
+    def cancel_picked():
+        picked.extend(job for toggle, job in rows if toggle.isChecked())
+        window.close()
+
+    keep_btn = ui.PyFlameButton(text="Never Mind", connect=window.close, width=130, max_width=False)
+    cancel_btn = ui.PyFlameButton(text="Cancel Jobs", connect=cancel_picked, width=130, max_width=False, color=ui.Color.BLUE)
+    keep_btn.setAutoDefault(False)
+    cancel_btn.setAutoDefault(False)
+
+    buttons = ui.QtWidgets.QHBoxLayout()
+    buttons.addStretch()
+    buttons.addWidget(keep_btn)
+    buttons.addWidget(cancel_btn)
+    layout.addSpacing(10)
+    layout.addLayout(buttons)
+
+    window.exec()
+
+    for job in picked:
+        os.kill(job["pid"], signal.SIGTERM)
+        msg(f"cancelling {job['label']}...", "info", 5)
+
 
 # Confirm and purge BCE job folders from the configured jobs root
 # Consumes menu invocation; deletes job folders after user confirmation
@@ -1795,10 +2577,12 @@ def cleanup_jobs_dir(selection=None, *args, **kwargs):
 
     resp = flame.messages.show_in_dialog(
         title="BCE",
-        message="Delete all BCE temporary job folders under:\n\n"
-                f"{jobs_root}\n\n"
-                "This does not delete cached media.\n\n"
-                "Proceed?",
+        message=f"{jobs_root}\n\n"
+                f"{job_folder_summary(jobs_root)}\n\n"
+                "This does not delete cached media.\n"
+                "Jobs not yet imported lose their results.\n\n"
+                "This can't be undone.\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0"
+                "Delete all jobs?",
         type="warning",
         buttons=["Cancel", "Remove"],
     )
@@ -1808,7 +2592,7 @@ def cleanup_jobs_dir(selection=None, *args, **kwargs):
         return
 
     removed = purge_jobs(jobs_root)
-    msg(f"purged {removed} job folder(s)", "info", 8)
+    msg(f"purged {removed} job(s)", "info", 8)
 
 
 # Register BCE main menu actions
@@ -1822,12 +2606,20 @@ def get_main_menu_custom_ui_actions():
                 {
                     "name": "Setup and Config",
                     "execute": setup,
-                    "minimumVersion": "2023.1"
+                    "minimumVersion": "2023.1",
+                    "order": 1
                 },
                 {
-                    "name": "Purge old Jobs...",
+                    "name": "Cancel AI Workflow",
+                    "execute": cancel_job,
+                    "minimumVersion": "2023.1",
+                    "order": 2
+                },
+                {
+                    "name": "Jobs Cache Cleanup",
                     "execute": cleanup_jobs_dir,
-                    "minimumVersion": "2023.1"
+                    "minimumVersion": "2023.1",
+                    "order": 3
                 },
             ]
         }

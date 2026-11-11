@@ -15,7 +15,7 @@
         0
       ],
       "vae": [
-        "102",
+        "223",
         0
       ]
     },
@@ -50,7 +50,7 @@
     },
     "class_type": "ReferenceLatent",
     "_meta": {
-      "title": "ReferenceLatent"
+      "title": "Set Reference Latent"
     }
   },
   "126": {
@@ -72,7 +72,7 @@
     },
     "class_type": "ConditioningZeroOut",
     "_meta": {
-      "title": "ConditioningZeroOut"
+      "title": "Conditioning Zero Out"
     }
   },
   "146": {
@@ -93,7 +93,7 @@
         0
       ],
       "vae": [
-        "102",
+        "223",
         0
       ]
     },
@@ -192,40 +192,29 @@
   },
   "197": {
     "inputs": {
-      "source_path": "/path/to/input",
-      "start_frame": 1,
-      "frame_limit": 0,
-      "input_colorspace": "Linear (sRGB)",
-      "fps_override": 0
+      "source": "/path/to/input.exr",
+      "frame_limit": 1,
+      "pad_to_multiple": 0
     },
-    "class_type": "◎ RadianceDigitalCinemaRead",
+    "class_type": "BCELoadFrames",
     "_meta": {
-      "title": "◎ Radiance Read [BCE:LOAD]"
+      "title": "BCE Load Frames [BCE:LOAD]"
     }
   },
   "198": {
     "inputs": {
       "filename_prefix": "bce_result",
-      "write_mode": "Sequence",
-      "output_format": "Image Sequence — EXR (32-bit)",
-      "fps": 24,
-      "quality": 10,
-      "output_color_space": "Linear (sRGB)",
-      "broadcast_safe": false,
-      "output_path": "",
-      "start_frame": 1,
-      "bit_depth": "16-bit Half Float",
-      "compression": "ZIP",
-      "alpha_mode": "From Image",
-      "custom_metadata": "",
-      "image": [
+      "format": "exr",
+      "format.bit_depth": "32-bit float",
+      "format.input_color_space": "linear",
+      "images": [
         "195",
         0
       ]
     },
-    "class_type": "◎ RadianceDigitalCinemaWrite",
+    "class_type": "SaveImageAdvanced",
     "_meta": {
-      "title": "◎ Radiance Write [BCE:SAVE]"
+      "title": "Save Image (Advanced) [BCE:SAVE]"
     }
   },
   "203": {
@@ -246,7 +235,7 @@
     },
     "class_type": "CFGGuider",
     "_meta": {
-      "title": "CFGGuider"
+      "title": "CFG Guider"
     }
   },
   "205": {
@@ -261,8 +250,14 @@
   "206": {
     "inputs": {
       "steps": 4,
-      "width": 1024,
-      "height": 1024
+      "width": [
+        "185",
+        0
+      ],
+      "height": [
+        "185",
+        1
+      ]
     },
     "class_type": "Flux2Scheduler",
     "_meta": {
@@ -331,7 +326,19 @@
     },
     "class_type": "InvertMask",
     "_meta": {
-      "title": "InvertMask"
+      "title": "Invert Mask"
+    }
+  },
+  "223": {
+    "inputs": {
+      "vae": [
+        "102",
+        0
+      ]
+    },
+    "class_type": "LTXVVAEForceFloat32",
+    "_meta": {
+      "title": "🅛🅣🅧 LTXVVAE Force Float32"
     }
   }
 }

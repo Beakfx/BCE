@@ -1,0 +1,333 @@
+{
+  "8": {
+    "inputs": {
+      "samples": [
+        "155",
+        0
+      ],
+      "vae": [
+        "157",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "37": {
+    "inputs": {
+      "unet_name": "qwen_image_edit_2511_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "Load Diffusion Model"
+    }
+  },
+  "38": {
+    "inputs": {
+      "clip_name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load CLIP"
+    }
+  },
+  "39": {
+    "inputs": {
+      "vae_name": "qwen_image_vae.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE"
+    }
+  },
+  "66": {
+    "inputs": {
+      "shift": 3.1,
+      "sampling": "flow",
+      "model": [
+        "37",
+        0
+      ]
+    },
+    "class_type": "ModelSamplingAuraFlow",
+    "_meta": {
+      "title": "ModelSamplingAuraFlow"
+    }
+  },
+  "75": {
+    "inputs": {
+      "strength": 1,
+      "pre_cfg": false,
+      "model": [
+        "66",
+        0
+      ]
+    },
+    "class_type": "CFGNorm",
+    "_meta": {
+      "title": "CFGNorm"
+    }
+  },
+  "88": {
+    "inputs": {
+      "pixels": [
+        "152",
+        0
+      ],
+      "vae": [
+        "157",
+        0
+      ]
+    },
+    "class_type": "VAEEncode",
+    "_meta": {
+      "title": "VAE Encode"
+    }
+  },
+  "89": {
+    "inputs": {
+      "lora_name": "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+      "strength_model": 1,
+      "model": [
+        "75",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "Load LoRA"
+    }
+  },
+  "111": {
+    "inputs": {
+      "prompt": "Inpaint prompt.",
+      "clip": [
+        "38",
+        0
+      ],
+      "vae": [
+        "157",
+        0
+      ],
+      "image1": [
+        "147",
+        0
+      ]
+    },
+    "class_type": "TextEncodeQwenImageEditPlus",
+    "_meta": {
+      "title": "TextEncodeQwenImageEditPlus [BCE:PROMPT]"
+    }
+  },
+  "124": {
+    "inputs": {
+      "samples": [
+        "88",
+        0
+      ],
+      "mask": [
+        "153",
+        0
+      ]
+    },
+    "class_type": "SetLatentNoiseMask",
+    "_meta": {
+      "title": "Set Latent Noise Mask"
+    }
+  },
+  "147": {
+    "inputs": {
+      "source": "/path/to/input.exr",
+      "frame_limit": 1,
+      "pad_to_multiple": 0
+    },
+    "class_type": "BCELoadFrames",
+    "_meta": {
+      "title": "BCE Load Frames [BCE:LOAD]"
+    }
+  },
+  "148": {
+    "inputs": {
+      "filename_prefix": "bce_result",
+      "format": "exr",
+      "format.bit_depth": "32-bit float",
+      "format.input_color_space": "linear",
+      "images": [
+        "154",
+        0
+      ]
+    },
+    "class_type": "SaveImageAdvanced",
+    "_meta": {
+      "title": "Save Image (Advanced) [BCE:SAVE]"
+    }
+  },
+  "149": {
+    "inputs": {
+      "image": [
+        "147",
+        0
+      ]
+    },
+    "class_type": "GetImageSize+",
+    "_meta": {
+      "title": "🔧 Get Image Size"
+    }
+  },
+  "150": {
+    "inputs": {
+      "expression": "(ceil(a / 8) * 8)-a\n",
+      "variables.a": [
+        "149",
+        0
+      ]
+    },
+    "class_type": "SimpleCalculatorKJ",
+    "_meta": {
+      "title": "SimpleCalculatorKJ"
+    }
+  },
+  "151": {
+    "inputs": {
+      "expression": "(ceil(a / 8) * 8)-a\n",
+      "variables.a": [
+        "149",
+        1
+      ]
+    },
+    "class_type": "SimpleCalculatorKJ",
+    "_meta": {
+      "title": "SimpleCalculatorKJ"
+    }
+  },
+  "152": {
+    "inputs": {
+      "left": 0,
+      "top": 0,
+      "right": [
+        "150",
+        1
+      ],
+      "bottom": [
+        "151",
+        1
+      ],
+      "feathering": 0,
+      "image": [
+        "147",
+        0
+      ],
+      "mask": [
+        "147",
+        1
+      ]
+    },
+    "class_type": "ImagePadForOutpaintMasked",
+    "_meta": {
+      "title": "Image Pad For Outpaint Masked"
+    }
+  },
+  "153": {
+    "inputs": {
+      "mask": [
+        "152",
+        1
+      ]
+    },
+    "class_type": "InvertMask",
+    "_meta": {
+      "title": "Invert Mask"
+    }
+  },
+  "154": {
+    "inputs": {
+      "width": [
+        "149",
+        0
+      ],
+      "height": [
+        "149",
+        1
+      ],
+      "position": "top-left",
+      "x_offset": 0,
+      "y_offset": 0,
+      "image": [
+        "8",
+        0
+      ]
+    },
+    "class_type": "ImageCrop+",
+    "_meta": {
+      "title": "🔧 Image Crop"
+    }
+  },
+  "155": {
+    "inputs": {
+      "seed": 137726204913373,
+      "steps": 4,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "89",
+        0
+      ],
+      "positive": [
+        "111",
+        0
+      ],
+      "negative": [
+        "156",
+        0
+      ],
+      "latent_image": [
+        "124",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "KSampler [BCE:KSAMPLER]"
+    }
+  },
+  "156": {
+    "inputs": {
+      "prompt": "",
+      "clip": [
+        "38",
+        0
+      ],
+      "vae": [
+        "157",
+        0
+      ],
+      "image1": [
+        "147",
+        0
+      ]
+    },
+    "class_type": "TextEncodeQwenImageEditPlus",
+    "_meta": {
+      "title": "TextEncodeQwenImageEditPlus (Negative)"
+    }
+  },
+  "157": {
+    "inputs": {
+      "vae": [
+        "39",
+        0
+      ]
+    },
+    "class_type": "LTXVVAEForceFloat32",
+    "_meta": {
+      "title": "🅛🅣🅧 LTXVVAE Force Float32"
+    }
+  }
+}

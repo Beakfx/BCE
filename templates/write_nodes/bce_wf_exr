@@ -34,7 +34,7 @@
         <ResizeFilter>3</ResizeFilter>
         <CompressionFactor>50</CompressionFactor>
         <CompressionLevel>45</CompressionLevel>
-        <CompressionSetting>3</CompressionSetting>
+        <CompressionSetting>5</CompressionSetting>
         <Compressed>True</Compressed>
         <transferType>2</transferType>
         <colorSpecType>4</colorSpecType>

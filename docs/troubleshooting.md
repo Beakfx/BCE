@@ -114,13 +114,13 @@ opening and experimenting in Comfy directly, but BCE won't load them.
 
 ---
 
-### SAM prep fails: `ffmpeg failed`
+### SAM launch fails: `ffmpeg failed`
 
 **Symptom:** Log shows:
 ```
 RuntimeError: ffmpeg failed
 ```
-or the SAM node errors out at prep with no other message.
+or the SAM node errors out at launch with no other message.
 
 **Cause:** `ffmpeg` is not installed or not on the PATH visible to Flame. BCE uses it to build the video transport for any video node (currently SAM) — required even on cloud backend.
 
@@ -135,15 +135,29 @@ or the SAM node errors out at prep with no other message.
 FileNotFoundError: [Errno 2] No such file or directory: '...miniconda3/python'
 ```
 
-**Cause:** Wrong Comfy Python path. You pointed at Miniconda root, not
-the env Python.
+**Cause:** Wrong Comfy Root or Comfy Python. The usual ones: Comfy Python
+pointed at the Miniconda root instead of the env Python, or Comfy Root one
+folder above the one with `main.py`.
 
-**Fix:** In BCE Setup, set Comfy Python to:
-```
-/path/to/miniconda3/envs/<your-env>/bin/python
-```
-Test it in a terminal: `/path/to/python --version` should print
-Python 3.x without error.
+**Fix:** In BCE Setup, Browse to your Comfy install folder.
+BCE sets Comfy Root to the folder with `main.py` and picks the Python that can
+load torch. If it can't find one, see install.md section 5a, "Finding your
+Comfy Root and Comfy Python".
+
+---
+
+### Render fails: `BCELoadFrames` or `SaveImageAdvanced` not found
+
+**Symptom:** `runner.log` shows `/prompt returned 400` with
+`missing_node_type` naming `BCELoadFrames`, or `SaveImageAdvanced`.
+
+**Cause:** Since v1.1 every BCE template loads EXRs with BCE's own node pack
+and saves with ComfyUI's Save Image (Advanced). `BCELoadFrames` missing = the
+`ComfyUI-BCE` pack isn't in that Comfy. `SaveImageAdvanced` missing = ComfyUI
+is older than 0.23.
+
+**Fix:** [comfy_install.md §7](comfy_install.md#7-bces-node-pack-every-node-local-and-lan):
+copy the pack in, or update ComfyUI. Restart Comfy (LAN: on the render node).
 
 ---
 
@@ -212,13 +226,9 @@ your timeline media. See README → "Imports stay."
 
 ### Want to re-run a finished job
 
-For SAM specifically, the transport movie is kept after prep — you
-can re-run Render Mattes with different Mask_N toggles without
-re-prepping. Set the new toggles in the Matchbox UI and right-click
-→ Render Mattes again.
+For SAM, change the `id=` list in the Note and launch again.
 
-For Outpaint and Inpaint, re-prep is required if Matchbox values
-change.
+For the other nodes, change the values and launch again.
 
 ---
 
@@ -233,7 +243,7 @@ can exceed what's available locally.
 
 ## ComfyUI side
 
-If BCE prep succeeded but Comfy is failing (missing models, custom
+If BCE launched but Comfy is failing (missing models, custom
 node errors), that's a Comfy issue, not BCE. Check `runner.log` for
 the error and consult ComfyUI's docs.
 

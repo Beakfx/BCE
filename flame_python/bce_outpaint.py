@@ -117,7 +117,6 @@ def prepare_job(selection):
     job = bce.new_job(cfg, node, selection)
     render_mode = job["cfg"].get("backend_mode", "local")
 
-    bce.msg(f"job_id={job['job_id']}  short={job['job_id_short']}")
     manifest = bce.new_manifest(job)
 
     try:
@@ -140,6 +139,11 @@ def prepare_job(selection):
             "show_axis_offset": True,
         }
         validate_api_template(job)
+
+        # Ask before anything lands in Batch: Cancel leaves no nodes and no job folder.
+        if not bce.confirm_launch(job, manifest):
+            return None
+        bce.msg(f"job_id={job['job_id']}  short={job['job_id_short']}")
 
         prep = bce.prepare_write_export(
             job["selection"],
@@ -175,6 +179,7 @@ def prepare_job(selection):
 
     if manifest.get("status") == "prepare_done":
         bce.msg("prepare done", "info", 5)
+        return job
     else:
         bce.msg("prepare failed", "error", 5)
        
@@ -197,7 +202,7 @@ def read_mbox_setup(mbox_setup_path):
 
     out = {}
 
-    out["prompt"] = (m.group(1).strip() if (m := re.search(r"<Note>(.*?)</Note>", xml, re.DOTALL)) else "")
+    out["prompt"] = bce.read_note(xml)
     out["current_time"] = int(re.search(r"<Current_Time>(\d+)</Current_Time>", xml).group(1))
 
     m_fb = re.search(r'<FrameBounds[^>]*\bW="(\d+)"\s+H="(\d+)"', xml, re.DOTALL)
@@ -416,7 +421,12 @@ def patch_api_json(render_mode, job, manifest):
                     f"{source_name_base}.0001.{source_ext}",
                 )
             else:
-                if "source_path" in inputs:
+                # BCE Load Frames: one frame, no padding (still templates size the frame themselves).
+                if node.get("class_type") == "BCELoadFrames":
+                    inputs["source"] = os.path.join(job_dir, "source_frame", f"{source_name_base}.0001.{source_ext}")
+                    inputs["frame_limit"] = 1
+                    inputs["pad_to_multiple"] = 0
+                elif "source_path" in inputs:
                     inputs["source_path"] = os.path.join(
                         job_dir,
                         "source_frame",
@@ -537,13 +547,21 @@ def scope_node(selection):
     return _find_node(selection) is not None
 
 
-# Flame menu wrapper for prepare action
-# Consumes selection; delegates to prepare entrypoint
+# Flame menu action: prepare the job, then launch it (one step since v1.1)
+# Consumes selection; builds the job's Write branch, then confirms and launches
 def run(selection):
-    prepare_job(selection)
+    job = prepare_job(selection)
+    if job and job.get("branch_info"):
+        bce.launch_job(job["job_dir"], job["branch_info"]["write_node"])
 
 
-# Register Batch context menu action for BCE nodes
+# Flame menu action: the Usage window, opened on the template this node has selected
+def show_usage(selection):
+    setup = bce.read_node_now(_find_node(selection), _read_normalized_mbox_setup)
+    bce.usage_dialog(SHADER_NAME, int(setup["workflow_index"]))
+
+
+# Register Batch context menu actions for BCE nodes. Flame sorts actions alphabetically without "order".
 # Consumed by Flame; returns menu action descriptors
 def get_batch_custom_ui_actions():
     return [
@@ -551,10 +569,18 @@ def get_batch_custom_ui_actions():
             "name": SHADER_NAME,
             "actions": [
                 {
-                    "name": "Prepare Job",
+                    "name": "Launch AI Workflow",
                     "isVisible": scope_node,
                     "execute": run,
-                    "minimumVersion": "2023.1"
+                    "minimumVersion": "2023.1",
+                    "order": 1
+                },
+                {
+                    "name": f"{SHADER_NAME} Usage",
+                    "isVisible": scope_node,
+                    "execute": show_usage,
+                    "minimumVersion": "2023.1",
+                    "order": 2
                 }
             ],
         }

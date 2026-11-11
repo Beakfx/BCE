@@ -4,8 +4,24 @@
 
 ![BCE nodes in a Flame Batch schematic — Outpaint, Inpaint, and SAM, with the Inpaint note open](docs/bce_readme_graphic.png)
 
-BCE is a whole system for using and making Batch nodes that do Comfy workflows. A BCE node reads parameters in our familiar UI, patches a ComfyUI workflow template with those
-values, and renders through your chosen backend — local Comfy, a LAN render node, or Comfy Cloud. The result imports back into Flame as a cached clip. All your Comfy settings, including seeds, are saved in your Batch setups.
+BCE is a framework for getting shots out of Flame, through ComfyUI, and back
+again, without leaving Flame. It's Flame native: a BCE node sits in Batch
+like any other node, with a Matchbox UI for its settings and the Note for its
+prompt. You launch it from Batch, watch its progress in the message console
+and the node's compass color, and the result comes back as a cached clip.
+Everything the job used is saved with the Batch setup.
+
+Under the hood it's an open system, built to be extended:
+
+- **Templates** are plain ComfyUI workflow graphs. BCE finds the nodes it fills in
+  by a `[BCE:*]` tag in their titles; everything else is yours to change.
+  Swap a model or a sampler, save the JSON, done.
+- **Nodes** are a Matchbox UI (`.xml`), a pass-through `.glsl`, and one short
+  Python file. A new kind of BCE node starts as a copy of an existing one.
+- **Backends** are a toggle: Comfy on your workstation, on a LAN render node, or
+  in the cloud. Same template, same nodes.
+- **Everything is readable**: Python a Flame TD can follow, JSON you can open
+  in Comfy, MIT licensed.
 
 If you've ever wanted to drop a ComfyUI workflow into the middle of a
 Batch tree without leaving Flame, this is that.
@@ -14,17 +30,20 @@ Batch tree without leaving Flame, this is that.
 
 ## What's in the box
 
-Three node categories, each with several templates, covering a class of Comfy workflow:
+Six nodes, each covering a class of Comfy workflow:
 
 - **BCE Outpaint** — extend single frames
 - **BCE Inpaint** — replace or remove content using a matte
-- **BCE SAM** — use Segment Anything Models to generate mattes. Better than the Semantic keyer and faster than whatever Magic Mask thing you were doing. 
+- **BCE SAM3** — use Segment Anything Models to generate mattes. Better than the Semantic keyer and faster than whatever Magic Mask thing you were doing. 
+- **BCE LTX AlphaGen** — a matte for a whole shot, from LTX 2.5 video
+- **BCE LTX CleanPlate** — a clean plate for a whole shot: describe the empty scene
+- **BCE LTX CleanMasked** — remove or fill a matted area across a whole shot
 
 Three render backends, switched with a toggle in Setup:
 
 - **Local** — ComfyUI on your workstation
 - **LAN** — ComfyUI on a render node, via a shared filesystem
-- **Cloud** — Comfy Cloud (account + API key)
+- **Cloud** — Comfy Cloud (account + API key). The LTX nodes run on your own Comfy Build on the same account; see [install.md §5d](docs/install.md#5d-cloud-two-services-one-account)
 
 You can use more than one — local for fast iteration, LAN if you have a render node, or cloud for offsite rendering. Cloud is good for when your GPU is busy, and great if you're on a Mac.
 
@@ -43,7 +62,7 @@ Comfy" workflow:
   sliders, every Matchbox value — lives in the Flame Batch setup. The
   prompt itself is stored in the BCE node's Note (to finally put that to good use). Pull a Batch setup out
   of archive six months later, re-render, get the exact same result.
-- **16-bit float EXR end-to-end on local and LAN.** Source plates go
+- **Float EXR end-to-end on local and LAN.** Source plates go
   to Comfy as EXR and results come back as EXR — no PNG round-trip, no
   8-bit quantization between Flame and inference.
 - **Cloud uses 16-bit RGBA TIFF transport.** Comfy Cloud doesn't
@@ -71,11 +90,13 @@ drive from Flame.
 
 ## Install
 
-Download the release zip, unzip, run the installer:
+Download the ZIP (or `git clone`), unzip, run the installer:
 
 ```
-./install_bce.sh
+bash install_bce.sh
 ```
+
+Beta testers: v1.1 is on the `beta` branch (`git clone -b beta https://github.com/Beakfx/BCE.git`).
 
 Then **BCE → Setup and Config** in Flame.
 
@@ -87,12 +108,13 @@ picking and configuring a backend.
 ## Documentation
 
 - **[install.md](docs/install.md)** — install, setup, backend choice
-- **[usage.md](docs/usage.md)** — the prep/launch/import lifecycle, seeds, job folders
+- **[usage.md](docs/usage.md)** — the launch/import lifecycle, seeds, job folders
 - **[workflows.md](docs/workflows.md)** — per-template guidance, backend compatibility
 - **[troubleshooting.md](docs/troubleshooting.md)** — common errors and fixes
-- **[comfy_install.md](docs/comfy_install.md)** — installing ComfyUI on Linux
+- **[comfy_install.md](docs/comfy_install.md)** — installing ComfyUI on Linux, plus the LTX node packs and models
+- **[cloud_build.md](docs/cloud_build.md)** — your own Comfy Build, for the LTX nodes on cloud
 - **[GLOSSARY.md](GLOSSARY.md)** — terms, naming conventions, job folder layout
-- **[CLAUDE.md](CLAUDE.md)** — repo context, for AI assistants and contributors
+- **[AGENTS.md](AGENTS.md)** — repo context, for AI assistants and contributors
 
 ---
 
@@ -100,7 +122,8 @@ picking and configuring a backend.
 
 - Autodesk Flame 2023.1 or later, Linux or Mac
 - One backend: a local NVIDIA GPU, a LAN render node, or a Comfy Cloud account
-- **Video nodes (SAM + future video nodes):** `ffmpeg` on the Flame workstation — see [install.md](docs/install.md) for install commands
+- **SAM3:** `ffmpeg` on the Flame workstation — see [install.md](docs/install.md) for install commands
+- **LTX nodes:** a 24 GB+ NVIDIA GPU locally, or a Comfy Build on cloud
 
 ---
 
@@ -114,26 +137,13 @@ Iterate, pick a take, move on.
 
 ## Open by design
 
-BCE is built to be extended, not just used. Three places the door is
-deliberately left open:
-
-**Your own workflows.** Every shipped template is a normal ComfyUI
-JSON. Open it in Comfy, modify it, retag the nodes with `[BCE:*]`,
-drop it back into BCE. The tag contract is the only thing BCE cares
-about — everything else is yours to change.
-
-**Your own templates.** Pick a different model, swap a sampler,
-change resolution behavior, add a control net. Save the JSON to
-`~/bce/templates/` and point your BCE node at it. No code changes
-needed.
-
 **Your own node categories.** When a workflow is shaped enough
 differently that it needs its own UI (video instead of stills, two
 inputs instead of one), copy an existing `bce_<node>.py`, edit the
 constants at the top, build a matching Matchbox UI, and you have a
 new BCE node type. The four-file pattern (`bce_<node>.py`,
 `bce_launch.py`, `bce_lib.py`, `bce_runner.py`) keeps "the file you
-edit" small. See [CLAUDE.md](CLAUDE.md) and [GLOSSARY.md](GLOSSARY.md)
+edit" small. See [AGENTS.md](AGENTS.md) and [GLOSSARY.md](GLOSSARY.md)
 for the contract details.
 
 ---
@@ -143,7 +153,7 @@ for the contract details.
 - ComfyUI, the engine BCE drives.
 - The Logik community, especially Michael V (pyflame.com) for the Flame
   Python style and reference scripts that helped define BCE's shape.
-- The Radiance Digital Cinema custom nodes for the EXR pipeline.
+- Lightricks for LTX and its IC-LoRAs, and Meta for SAM.
 
 ---
 
@@ -156,4 +166,4 @@ Find me on [Logik](https://forum.logik.tv).
 
 ## License
 
-See [license](docs/license).
+See [LICENSE](LICENSE) and [legal.md](docs/legal.md).

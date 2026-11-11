@@ -1,0 +1,59 @@
+<ShaderNodePreset LimitInputsToTexture="True" SupportsAdaptiveDegradation="False"
+
+Description="no prompt needed"
+
+SoftwareVersion="2016.0.0" ShaderType="Matchbox" TimelineUseBack="False" MatteProvider="False"
+SupportsTimeline="False" SupportsTransition="False" SupportsAction="False"
+
+Name="BCE LTX AlphaGen">
+
+  <Shader Index="1" OutputBitDepth="Output" >
+    <Uniform Index="0" InputType="Front" Name="input1"
+             DisplayName="Front" Tooltip="Shot to key."
+             Type="sampler2D"
+             GL_TEXTURE_MIN_FILTER="GL_LINEAR"
+             GL_TEXTURE_MAG_FILTER="GL_LINEAR"
+             GL_TEXTURE_WRAP_S="GL_REPEAT"
+             GL_TEXTURE_WRAP_T="GL_REPEAT"
+             Mipmaps="False" NoInput="Error" >
+    </Uniform>
+
+    <Uniform DisplayName="Seed  (0=new):  "  ChannelName="Seed"
+             Type="int" Default="0" Min="0" Max="9999999"
+             Inc="1" ResDependent="None"
+             Name="Seed" Row="1" Col="4" Page="0"
+             Tooltip="Ksampler Seed. -- Leave Empty to generate, any other  value will be stored">
+    </Uniform>
+
+    <!-- Frame range, laid out like the Mux node's FX Range. Active is a bool, and Flame saves
+         bools BY POSITION (not by name), so it sits first among the bools: keep it there.
+         Start/End are named channels, greyed out while Active is off
+         (Flame reads UIConditionValue as "enabled when", tested 2026-10-27). -->
+    <Uniform DisplayName="Active" ChannelName="Range Active"
+             Type="bool" Default="False"
+             Name="range_active" Row="0" Col="3" Page="0"
+             Tooltip="Off: use the Batch range. On: send only Start to End.">
+    </Uniform>
+    <Uniform DisplayName="Start" ChannelName="Range Start"
+             Type="int" Default="1" Min="0" Max="999999"
+             Inc="1" ResDependent="None"
+             Name="range_start" Row="1" Col="3" Page="0"
+             UIConditionSource="range_active" UIConditionValue="True" UIConditionType="Disable"
+             Tooltip="First frame to send (Batch frame number).">
+    </Uniform>
+    <Uniform DisplayName="End" ChannelName="Range End"
+             Type="int" Default="1" Min="0" Max="999999"
+             Inc="8" ResDependent="None"
+             Name="range_end" Row="2" Col="3" Page="0"
+             UIConditionSource="range_active" UIConditionValue="True" UIConditionType="Disable"
+             Tooltip="Last frame to send (Batch frame number). LTX takes 8n+1 frames; BCE pads and trims for you.">
+    </Uniform>
+  </Shader>
+
+  <Page Page="0" Name="Settings" >
+    <Col Name="Frame Range" Col="3" Page="0">
+    </Col>
+    <Col Name="Seed Management" Col="4" Page="0">
+    </Col>
+  </Page>
+</ShaderNodePreset>

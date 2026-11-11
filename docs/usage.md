@@ -1,47 +1,48 @@
 # Using BCE
 
 This doc covers the universal "how to use BCE" stuff that applies
-across all node categories — the prep/render/import lifecycle, where
+across all node categories — the launch/import lifecycle, where
 parameters live, how seeds work, what to expect when switching
 backends, and how to recover a render from an archived Batch setup.
 
 For per-template guidance — which prompt syntax Flux 2 prefers, how
-many steps the 4-step LoRA wants, what the SAM preview-then-mattes
-flow does — see [workflows.md](workflows.md).
+many steps the 4-step LoRA wants, how the SAM Preview Ids
+loop works — see [workflows.md](workflows.md).
 
 ---
 
 ## The lifecycle
 
-Every BCE render goes through three steps. Each is a right-click
-action on the BCE node:
+Every BCE render is two right-click steps:
 
-1. **Prepare Job.** Reads the Matchbox UI, snapshots the setup,
-   creates a job folder under `~/bce/bce_jobs/<category>/<job_id>/`,
-   creates a Write File branch in Batch to render source media, and
-   patches the Comfy API JSON with your parameters. Nothing runs yet.
-2. **Launch.** Starts the backend. For local, this spawns Comfy if it
-   isn't already running. For LAN, it submits to your render node.
+1. **Launch AI Workflow**, on the BCE node. A dialog shows what's about
+   to run, with any warnings. Say yes and BCE reads the Matchbox UI,
+   snapshots the setup, creates a job folder under
+   `~/bce/bce_jobs/<category>/<job_id>/`, creates a Write File branch in
+   Batch to render source media, patches the Comfy API JSON with your
+   parameters, and starts the backend. For local, this spawns Comfy if
+   it isn't already running. For LAN, it submits to your render node.
    For cloud, it uploads the source and submits to Comfy Cloud.
-3. **Import Result.** Imports the finished render back into Flame as
-   a cached clip.
+2. **BCE → Results Import...**, on the job's Write File node. Imports
+   the finished render back into Flame as a cached clip.
 
-> **Changed a parameter? Re-prep.** Prepare Job snapshots the Matchbox
-> UI at the moment it runs. Adjusting a value after prep has no effect
-> at Launch — re-prep to pick up the change. (The intent is that prep
-> will eventually fold into launch and this step disappears.)
+> **Changed a parameter? Launch again.** BCE reads the node when you
+> launch, and each launch is its own job. Changing a value afterward
+> doesn't touch a job that's already running.
 
-For SAM specifically, the menu shows **Render Preview** and **Render
-Mattes** instead of a single Launch — see [workflows.md](workflows.md).
+Forgot what a node wants? Right-click it and open **<node name> Usage**.
+
+SAM's Preview Ids button picks between an id preview and the matte —
+see [workflows.md](workflows.md#sam).
 
 ### Compass colors
 
-BCE wraps each prepared job in a Compass node in your Batch tree.
+BCE wraps each job in a Compass node in your Batch tree.
 The color tells you where the job stands at a glance:
 
 | Color | State |
 |-------|-------|
-| Blue | Prepared — job folder and patched workflow ready, nothing sent yet. |
+| Blue | Set up, nothing sent yet. If it stays blue, the launch stopped: check the Flame messages window. |
 | Yellow | Launched — job has been sent to Comfy, result not yet imported. |
 | Grey | Done — result imported into Flame. |
 
@@ -82,20 +83,20 @@ For local, if the tab isn't reachable, you can also kill the process:
 kill $(lsof -ti :8188)
 ```
 
-Re-prep with different settings, maybe try a different rez, or do a crop. Maybe switch render modes, local can get testy while fighting Flame's VRAM usage. Consider lan or cloud for huge jobs.
+Launch again with different settings, maybe try a different rez, or do a crop. Maybe switch render modes, local can get testy while fighting Flame's VRAM usage. Consider lan or cloud for huge jobs.
 
 ---
 
 ## Where parameters live
 
 Three places. The node UI controls are patched directly into the
-ComfyUI workflow at prep time — what you see is what gets sent.
+ComfyUI workflow at launch — what you see is what gets sent.
 
 **The node UI.** Sliders, toggles, dropdowns, thresholds — everything
-visible on the BCE node. Read at Prepare Job. Changes after prep are
-ignored until you re-prep.
+visible on the BCE node. Read when you launch. Changes after that
+need a new launch.
 
-**The Prompt goes in the Note!** Double-click the BCE note to see the default as loaded. In some cases (like outpaint) the default prompt works. Others must be changed. Shooting a SAM job with "mask prompt here" can go wrong quickly :) Paste your prompt there. This is a standard Note widget that is part of Flame/Matchbox — BCE uses it because it's the only place that holds arbitrary text, survives copy/paste and node cloning, and saves with the Batch setup.
+**The Prompt goes in the Note!** Double-click the BCE note to see the default as loaded. In some cases (like outpaint) the default prompt works. Others must be changed. Paste your prompt there. Delete all the text and the Note disappears: to get it back, select the node and press **Shift+V** (or right-click → **Notes → Add Note**). Your settings aren't touched. This is a standard Note widget that is part of Flame/Matchbox — BCE uses it because it's the only place that holds arbitrary text, survives copy/paste and node cloning, and saves with the Batch setup.
 Long prompts are fine; there's no length limit, beyond what Comfy might not like. The prompt is sent verbatim into whatever Comfy node is expecting it, the one labeled [BCE:PROMPT] in the Comfy workflow.
 
 **The seed.** A numeric field in the UI. See
@@ -105,9 +106,9 @@ Long prompts are fine; there's no length limit, beyond what Comfy might not like
 
 ## Seeds and iterations
 
-**Seed = 0:** BCE generates a random seed (1–9,999,999) at prep time
+**Seed = 0:** BCE generates a random seed (1–9,999,999) at launch
 and writes it back into the node UI. You'll see it update after
-Prepare Job.
+you launch.
 
 **Non-zero seed:** BCE uses it as-is. The value in the field is the value
 sent to Comfy.
@@ -138,15 +139,15 @@ job folder. Client comes back needing to re-render it:
 1. Load the archived Batch setup (seed is still there).
 2. In the node UI, increment the Seed field 5 times
    (iteration 6 = base + 5). Flame's arrow-key does this cleanly.
-3. Re-prep and launch.
+3. Launch.
 
 Same result as the original.
 
 ### Cloning or reusing a node
 
 If you copy a BCE node or load an old Batch setup for a new render,
-**set the seed back to 0** before prepping. Otherwise you'll get the
-same result as the original render. Zero = fresh seed on next prep.
+**set the seed back to 0** before launching. Otherwise you'll get the
+same result as the original render. Zero = fresh seed on next launch.
 
 ---
 
@@ -155,7 +156,7 @@ same result as the original render. Zero = fresh seed on next prep.
 Backend Mode is a toggle in BCE Setup. Switching it changes where the
 render runs, but nothing else about the BCE node or its parameters.
 
-- **Local → Cloud:** the same prep produces the same render, with
+- **Local → Cloud:** the same node produces the same render, with
   source media transported as TIFF instead of EXR.
   Results come back as EXR either way.
 - **Local → LAN:** identical behavior if Work Root is set to a path
@@ -165,14 +166,11 @@ render runs, but nothing else about the BCE node or its parameters.
   fail. See [workflows.md](workflows.md) for which templates run
   where.
 
-You don't need to re-prep when switching backends. An already-prepped
-job will run on whichever backend is active at Launch time.
-
 ---
 
 ## Job folders
 
-Every prepared job lives at:
+Every job lives at:
 
 ```
 ~/bce/bce_jobs/<category>/<job_id>/
@@ -185,7 +183,7 @@ Inside, you'll find:
 - `comfy/` — the patched API JSON and runner log
 - `source_frame/` or `source_video/` — the media rendered out of
   Flame as Comfy's input
-- `comfy_out/` — the finished render (EXR sequence or MP4)
+- `comfy_out/` — the finished render (EXR or PNG sequence, or MP4)
 - `mbox/` — the Matchbox setup snapshot and Write File template
 
 ### Safe to delete
@@ -200,8 +198,8 @@ Bulk cleanup of old jobs is fine:
 rm -rf ~/bce/bce_jobs/inpaint/2025*
 ```
 
-You won't lose any Flame timeline media. Re-running the job would
-require re-prep, but the cached clip stays.
+You won't lose any Flame timeline media. To re-run it, launch the
+node again.
 
 ---
 
@@ -232,8 +230,7 @@ What you need on restore:
 
 What you do **not** need:
 
-- The original job folder (BCE recreates it on Prepare Job).
-- Anything from the old prep/launch cycle.
+- The original job folder (each launch makes a new one).
 
 ### The "long-term reproducibility" caveat
 

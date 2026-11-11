@@ -1,0 +1,354 @@
+{
+  "9010": {
+    "inputs": {
+      "fps": [
+        "9096",
+        0
+      ],
+      "bit_depth": "auto",
+      "color_space": "sRGB",
+      "codec": "none",
+      "images": [
+        "9116",
+        0
+      ]
+    },
+    "class_type": "CreateVideo",
+    "_meta": {
+      "title": "Create Video"
+    }
+  },
+  "9096": {
+    "inputs": {
+      "value": 23.976
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "Source fps [BCE:FPS]"
+    }
+  },
+  "9103": {
+    "inputs": {
+      "frame_rate": [
+        "5548:9006",
+        2
+      ],
+      "positive": [
+        "9106",
+        0
+      ],
+      "negative": [
+        "9105",
+        0
+      ]
+    },
+    "class_type": "LTXVConditioning",
+    "_meta": {
+      "title": "LTXVConditioning"
+    }
+  },
+  "9104": {
+    "inputs": {
+      "tile_size": 1024,
+      "overlap": 256,
+      "temporal_size": 128,
+      "temporal_overlap": 48,
+      "samples": [
+        "5516:9113",
+        0
+      ],
+      "vae": [
+        "5004:9112",
+        0
+      ]
+    },
+    "class_type": "VAEDecodeTiled",
+    "_meta": {
+      "title": "VAE Decode (Tiled)"
+    }
+  },
+  "9105": {
+    "inputs": {
+      "conditioning": [
+        "9106",
+        0
+      ]
+    },
+    "class_type": "ConditioningZeroOut",
+    "_meta": {
+      "title": "Conditioning Zero Out"
+    }
+  },
+  "9106": {
+    "inputs": {
+      "conditioning_name": "ltx25_gemma12b_empty_prompt.safetensors"
+    },
+    "class_type": "ConditioningLoader",
+    "_meta": {
+      "title": "Load Conditioning (empty prompt)"
+    }
+  },
+  "9116": {
+    "inputs": {
+      "source": "/path/to/plate/plate.%04d.exr",
+      "frame_limit": 0
+    },
+    "class_type": "BCELoadFrames",
+    "_meta": {
+      "title": "BCE Load Frames [BCE:LOAD]"
+    }
+  },
+  "9117": {
+    "inputs": {
+      "filename_prefix": "mech_bce/mech",
+      "start_frame": 1,
+      "bit_depth": "half",
+      "compression": "piz",
+      "images": [
+        "9104",
+        0
+      ]
+    },
+    "class_type": "BCESaveFrames",
+    "_meta": {
+      "title": "BCE Save Frames  [BCE:SAVE]"
+    }
+  },
+  "5004:5600": {
+    "inputs": {
+      "vae_name": "ltx-2.5-audio-vae-bf16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE - Audio"
+    }
+  },
+  "5004:5601": {
+    "inputs": {
+      "vae_name": "ltx-2.5-video-vae-conv-bf16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE - Video"
+    }
+  },
+  "5004:5602": {
+    "inputs": {
+      "unet_name": "ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "Load Diffusion Model"
+    }
+  },
+  "5004:5606": {
+    "inputs": {
+      "lora_name": "ltx-2.5-22b-ic-lora-alpha-gen-0.9.safetensors",
+      "strength_model": 1,
+      "model": [
+        "5004:5602",
+        0
+      ]
+    },
+    "class_type": "LTXICLoRALoaderModelOnly",
+    "_meta": {
+      "title": "🅛🅣🅧 IC-LoRA Loader Model Only"
+    }
+  },
+  "5004:9112": {
+    "inputs": {
+      "vae": [
+        "5004:5601",
+        0
+      ]
+    },
+    "class_type": "LTXVVAEForceFloat32",
+    "_meta": {
+      "title": "🅛🅣🅧 LTXVVAE Force Float32"
+    }
+  },
+  "5548:5029": {
+    "inputs": {
+      "image": [
+        "5548:5026",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "Get Image Size"
+    }
+  },
+  "5548:9006": {
+    "inputs": {
+      "video": [
+        "9010",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "Get Video Components"
+    }
+  },
+  "5548:5026": {
+    "inputs": {
+      "resize_type": "scale to multiple",
+      "resize_type.multiple": 32,
+      "scale_method": "area",
+      "input": [
+        "5548:9006",
+        0
+      ]
+    },
+    "class_type": "ResizeImageMaskNode",
+    "_meta": {
+      "title": "Resize Image/Mask"
+    }
+  },
+  "9002:3059": {
+    "inputs": {
+      "width": [
+        "5548:5029",
+        0
+      ],
+      "height": [
+        "5548:5029",
+        1
+      ],
+      "length": [
+        "5548:5029",
+        2
+      ],
+      "batch_size": 1
+    },
+    "class_type": "EmptyLTXVLatentVideo",
+    "_meta": {
+      "title": "Empty LTXV Latent Video"
+    }
+  },
+  "9002:5012": {
+    "inputs": {
+      "frame_idx": 0,
+      "strength": 1,
+      "latent_downscale_factor": [
+        "5004:5606",
+        1
+      ],
+      "crop": "disabled",
+      "use_tiled_encode": false,
+      "tile_size": 256,
+      "tile_overlap": 64,
+      "use_streaming": false,
+      "tile_frames": 97,
+      "positive": [
+        "9002:9005",
+        0
+      ],
+      "negative": [
+        "9002:9005",
+        1
+      ],
+      "vae": [
+        "5004:9112",
+        0
+      ],
+      "latent": [
+        "9002:3059",
+        0
+      ],
+      "image": [
+        "5548:5026",
+        0
+      ]
+    },
+    "class_type": "LTXAddVideoICLoRAGuide",
+    "_meta": {
+      "title": "🅛🅣🅧 Add Video IC-LoRA Guide"
+    }
+  },
+  "9002:9005": {
+    "inputs": {
+      "frame_rate": [
+        "5548:9006",
+        2
+      ],
+      "positive": [
+        "9103",
+        0
+      ],
+      "negative": [
+        "9103",
+        1
+      ]
+    },
+    "class_type": "LTXVConditioning",
+    "_meta": {
+      "title": "LTXVConditioning"
+    }
+  },
+  "5516:4831": {
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "KSamplerSelect"
+    }
+  },
+  "5516:4984": {
+    "inputs": {
+      "sigmas": "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
+    },
+    "class_type": "ManualSigmas",
+    "_meta": {
+      "title": "ManualSigmas"
+    }
+  },
+  "5516:9113": {
+    "inputs": {
+      "seed": 307047332315732,
+      "cfg": 1,
+      "tile_width": 1824,
+      "tile_height": 1088,
+      "overlap_frac": 0.5,
+      "blend_var": 0.05,
+      "grid_cycle": 1,
+      "tile_frames": 0,
+      "canvas_device": "auto",
+      "model": [
+        "5004:5606",
+        0
+      ],
+      "positive": [
+        "9002:5012",
+        0
+      ],
+      "negative": [
+        "9002:5012",
+        1
+      ],
+      "latents": [
+        "9002:5012",
+        2
+      ],
+      "sigmas": [
+        "5516:4984",
+        0
+      ],
+      "sampler": [
+        "5516:4831",
+        0
+      ],
+      "vae": [
+        "5004:9112",
+        0
+      ]
+    },
+    "class_type": "LTXVTiledFusionSampler",
+    "_meta": {
+      "title": "🅛🅣🅧 Tiled Fusion Sampler [BCE:SEED]"
+    }
+  }
+}

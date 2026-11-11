@@ -1,6 +1,9 @@
 # Install BCE
 
-Batch Comfy Extensions for Autodesk Flame.
+BCE (Batch Comfy Extensions) is a framework for running ComfyUI workflows from
+Flame Batch: a BCE node sends its input to Comfy and brings the result back as
+a cached clip, so you never leave Flame. It ships with six nodes, and it's
+built so you can change their workflows or add your own.
 
 This guide walks you through installing BCE and picking a backend.
 Most artists need 10 minutes for local install plus however long Comfy
@@ -15,13 +18,14 @@ takes to download models.
   - **Local backend** — a workstation with an NVIDIA GPU and ComfyUI installed
   - **LAN backend** — a render node on your network with ComfyUI installed, plus a shared filesystem
   - **Cloud backend** — a Comfy Cloud account ([platform.comfy.org](https://platform.comfy.org)) and API key. *Recommended default for Mac users — see [section 2](#2-mac-quick-path-cloud) for the short path.*
-- **Video nodes (SAM and any future node that transports video)** — require `ffmpeg` on the Flame workstation. See [Getting ffmpeg](#getting-ffmpeg) below. Outpaint and Inpaint don't need it.
+    The LTX nodes (Alpha Gen, Clean Plate, Clean Masked) on cloud also need your own Comfy Build: see [section 5d](#5d-cloud-two-services-one-account).
+- **SAM3** — requires `ffmpeg` on the Flame workstation, on every backend. See [Getting ffmpeg](#getting-ffmpeg) below. Outpaint, Inpaint, Alpha, Clean Plate and Clean Masked don't need it.
 
 You can use more than one backend. Switching is a toggle in BCE Setup.
 
 ### Getting ffmpeg
 
-ffmpeg is needed for any BCE node that transports video — currently SAM, and any future video node.
+ffmpeg is needed by SAM3 only: it turns the source frames into the movie SAM3 loads. The installer asks whether to continue without it.
 
 **Linux (Rocky/RHEL):** Not in the default repos — four commands to get the full build (ProRes, H.264, and more):
 
@@ -99,8 +103,17 @@ doc is reference material.
 
 ## 3. Install BCE
 
-Download the BCE release zip and unzip it somewhere. From the unzipped
-folder, run the installer:
+Get BCE from [github.com/Beakfx/BCE](https://github.com/Beakfx/BCE): **Code →
+Download ZIP** and unzip it, or clone it:
+
+```
+git clone https://github.com/Beakfx/BCE.git
+```
+
+**Beta testers:** v1.1 is on the `beta` branch. Pick `beta` in GitHub's branch
+menu before Download ZIP, or `git clone -b beta https://github.com/Beakfx/BCE.git`.
+
+From that folder, run the installer:
 
 ```
 bash install_bce.sh
@@ -110,7 +123,7 @@ bash install_bce.sh
 
 The installer will prompt for `sudo` (Flame's shared python folder is
 owned by root). It copies code to `/opt/Autodesk/shared/python/BCE/`
-and user files to `~/bce/`. The Matchbox shaders that drive the BCE
+and user files (docs, templates, sounds) to `~/bce/`. The Matchbox shaders that drive the BCE
 Batch nodes land in `~/bce/matchbox/` — you'll load them in section 7.
 
 When the installer finishes, restart Flame.
@@ -129,12 +142,14 @@ Fill in:
 - **Work Root** — where BCE writes job folders. Default `~/bce/bce_jobs` is
   fine for local use. LAN users see section 5b.
 - **Templates Dir** — `~/bce/templates` (the installer puts them there).
-- **Comfy Root** — path to your ComfyUI install (local only —
-  see section 5a for how to find it).
-- **Comfy Python** — the Python *executable* inside your Comfy env
-  (local only — see section 5a for how to find it).
+- **Comfy Root** — local only. Browse to the folder you installed ComfyUI in
+  and BCE fills in Comfy Root and Comfy Python for you
+  (section 5a).
+- **Comfy Python** — local only. Filled in when you Browse; type it only if BCE can't find it.
 - **Cloud API Key** — paste from [platform.comfy.org](https://platform.comfy.org)
   (cloud only).
+- **Build Deployment** — cloud LTX nodes only: your Comfy Build's deployment
+  URL (section 5d). Leave blank otherwise.
 - **Backend Mode** — `local`, `lan`, or `cloud`.
 
 Click Save.
@@ -159,8 +174,13 @@ Once Comfy runs standalone (browse to `http://127.0.0.1:8188` and load
 the default workflow), set BCE Setup:
 
 - Backend Mode → `local`
-- Comfy Root → your ComfyUI folder
-- Comfy Python → the env Python (see below)
+- Comfy Root → Browse to your Comfy install folder
+- Comfy Python → filled in for you (check it, see below)
+
+**Every node needs BCE's node pack in your Comfy**, and ComfyUI 0.23 or
+later: see [comfy_install.md §7](comfy_install.md#7-bces-node-pack-every-node-local-and-lan).
+The LTX nodes also need the LTXVideo pack and about 73 GB of models:
+[§8](comfy_install.md#8-the-ltx-nodes).
 
 BCE launches Comfy for you at the start of each render and stops it
 when done to recover VRAM. You do not need to start it manually —
@@ -168,46 +188,43 @@ and stopping it is intentional, not a bug.
 
 ### Finding your Comfy Root and Comfy Python
 
-These two trip up almost everyone — including me — so here's how to find them, not guess.
+In BCE Setup, Browse to the folder ComfyUI is installed in. The folder with
+`main.py` in it works, and so does the one above it. BCE then:
 
-**Comfy Root** is the folder you installed ComfyUI into (the one with `main.py`). Common spots:
+- sets **Comfy Root** to the folder with `main.py`
+- looks for Comfy's Python next to it: a `python` script beside the ComfyUI
+  folder, any venv (`venv`, `.venv`, `venv-linux`...), or a conda env in
+  `miniconda3` / `anaconda3` / `miniforge3`
+- keeps the first Python that can load torch, and says in the message
+  console what it found
 
-    ~/ComfyUI
-    ~/getAI/ComfyUI
-    /opt/comfy/ComfyUI
+Save does the same if you typed the folder instead of browsing. Nothing found is a warning, not a
+stop: cloud-only users leave both fields blank.
 
-If you followed comfy_install.md it's wherever you cloned it — most likely `~/ComfyUI`. Lost it?
-
-    find ~ -name main.py -path "*ComfyUI*" 2>/dev/null
-
-**Comfy Python** is trickier. ComfyUI runs in a *virtual environment* — an isolated Python with just Comfy's dependencies, separate from your system Python. (Miniconda users: that's a "conda environment.") Comfy Python is the `python` executable inside that env — not your system python, not the Miniconda base.
-
-Find it by activating the env and asking:
+**If BCE can't find your Python** (it lives somewhere unusual), find it
+by hand and paste it into Comfy Python. With conda:
 
     conda env list          # lists your environments and their folders
     conda activate comfy    # use your env's actual name from that list
-    which python            # prints the full path — THIS is your Comfy Python
+    which python            # prints the full path: THIS is your Comfy Python
 
-Paste what `which python` prints, verbatim. It looks like:
+It looks like `/home/you/miniconda3/envs/comfy/bin/python`. Not the base
+`/home/you/miniconda3/bin/python`: that one has no torch.
 
-    /home/you/miniconda3/envs/comfy/bin/python
+Lost ComfyUI itself?
 
-Not the base python:
+    find ~ -name main.py -path "*ComfyUI*" 2>/dev/null
 
-    /home/you/miniconda3/bin/python      ← wrong
-
-Wrong path → BCE fails to launch local Comfy with a `FileNotFoundError`.
-
-Confirm before leaving the terminal:
+To check both paths by hand:
 
     /your/comfy/python /your/ComfyUI/main.py --help
 
-If that prints ComfyUI's help, both paths are right.
+If that prints ComfyUI's help, both are right.
 
 ### 5b. LAN
 
 LAN mode requires both machines to use the same Work Root path.
-Job manifests written during prep embed absolute paths — if those
+Job manifests written at launch embed absolute paths — if those
 paths don't resolve identically on the render node, the render fails.
 
 The standard setup achieves this with one bind mount: the artist's
@@ -219,7 +236,7 @@ path in every manifest resolves unchanged on both ends.
 **LAN Comfy must be running before you use BCE.** Unlike local mode,
 BCE does not start or stop Comfy on a LAN render node — the render
 node runs Comfy as a persistent service and BCE connects to it. Start
-Comfy on the render node before prepping or launching a job.
+Comfy on the render node before launching a job.
 
 **On the artist workstation:**
 
@@ -243,7 +260,7 @@ Comfy on the render node before prepping or launching a job.
    `lan`, and LAN Host to the render node's hostname or IP.
 
 Both machines now see the same jobs at the same path. Manifest paths
-written by the prep machine resolve on the render node.
+written by the Flame machine resolve on the render node.
 
 **Switching between local and LAN:** leave Work Root on the LAN path
 permanently. The bind mount means local renders still hit `~/bce/bce_jobs`
@@ -277,6 +294,41 @@ cloud is the way — Comfy Cloud runs on RTX 6000s.
 **Linux:** Worth noting - Flame and PyTorch both compete for VRAM. Cloud keeps
 your GPU from exploding when you're hitting it hard.
 
+### 5d. Cloud: two services, one account
+
+"Cloud" in BCE Setup is really two Comfy services. BCE picks one per node; you
+don't choose.
+
+| Node | Runs on | Setup needs |
+|---|---|---|
+| Outpaint, Inpaint, SAM3 | **Comfy Cloud** ([cloud.comfy.org](https://cloud.comfy.org)) | API Key |
+| Alpha Gen, Clean Plate, Clean Masked (LTX) | **Your own Comfy Build** (a deployment at `<id>.run.comfy.app`) | API Key + Build Deployment |
+
+**Why two?** Comfy Cloud is a shared ComfyUI with a fixed set of nodes and
+models. It can't read EXR, so BCE sends the still nodes' sources as 16-bit TIFF
+and SAM3's as a small movie, and that works fine for a frame or a matte. The
+LTX nodes send a whole shot of EXR frames and need BCE's own EXR node pack and
+LoRAs that Comfy Cloud doesn't have. A Build is your own ComfyUI, with exactly
+the nodes and models in BCE's spec, on a GPU that only you use. The LTX
+templates run there unchanged, EXR in and EXR out.
+
+**One account, one API key, one bill.** Both come off the same Comfy account
+at [platform.comfy.org](https://platform.comfy.org). Both charge for GPU time:
+
+- **Comfy Cloud:** your plan's credits pay for GPU time while a workflow runs.
+  Some partner (API) nodes charge a fixed pile of credits per run on top; no BCE
+  template uses any, so a BCE job only costs its GPU time.
+- **Build:** GPU time per second while a worker runs (about $6/hr for an H100),
+  plus model storage (about $15/month for BCE's 73 GB) for as long as the
+  deployment exists, even stopped.
+
+**Setting up a Build** takes about an hour the first time, once. Step by step:
+[cloud_build.md](cloud_build.md). Without one, the LTX nodes still run on
+local or LAN; on cloud they stop with `BCE_CLOUD_DEPLOYMENT not set (BCE Setup > Build Deployment)`.
+
+If Builds hold up on real jobs, BCE may move the still nodes onto the Build
+too: one service instead of two. Tester feedback decides.
+
 ---
 
 ## 6. Get the templates running in Comfy first
@@ -306,7 +358,8 @@ To use one in Batch:
 1. Add a Matchbox node to your batch schematic.
 2. Right-click → **Change Shader**.
 3. Navigate to `~/bce/matchbox/` and load `BCE_Outpaint`,
-   `BCE_Inpaint`, or `BCE_SAM`.
+   `BCE_Inpaint`, `BCE_SAM3`, `BCE_AlphaGen`, `BCE_CleanPlate` or
+   `BCE_CleanMask`.
 
 How you organize Matchbox nodes long-term — node bins, favorites,
 shelves, project templates — is up to you and your studio's
@@ -336,11 +389,15 @@ sudo cp -r flame_python/* /opt/Autodesk/shared/python/BCE/
 **User files:**
 
 ```
-mkdir -p ~/bce/{config,docs,matchbox,templates,bce_jobs}
+mkdir -p ~/bce/{config,docs,matchbox,sounds,templates,bce_jobs}
 cp -r docs/*      ~/bce/docs/
 cp -r matchbox/*  ~/bce/matchbox/
+cp -r resources/sounds/* ~/bce/sounds/
 cp -r templates/* ~/bce/templates/
 ```
+
+The sounds are the done and fail sounds BCE plays when a job ends. Skip
+them and BCE still works, silently; Setup can point at your own .wav files.
 
 Restart Flame. Continue from section 4.
 
@@ -355,8 +412,9 @@ The most common issues:
   files. Restart Flame.
 - **"No BCE config found"** — expected on first run. Go to
   BCE → Setup and Config and fill it in.
-- **Local render fails with `FileNotFoundError`** — your Comfy Python
-  path is wrong. See "Finding your Comfy Root and Comfy Python" in section 5a.
+- **Local render fails with `FileNotFoundError`** — Comfy Root or Comfy
+  Python is wrong. In Setup, Browse to your Comfy folder again
+  (section 5a).
 - **Cloud render fails with `401 Unauthorized`** — API key is missing
   or wrong. Re-paste from [platform.comfy.org](https://platform.comfy.org).
 

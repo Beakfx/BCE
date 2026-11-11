@@ -76,15 +76,13 @@ Name="BCE Outpaint">
     </Uniform>
 
     <!-- READ THE BIG COMMENT AT THE END BEFORE EDITING THIS BLOC -->
-    <Uniform DisplayName="Comfy Workflow:" ChannelName="WF_select"
+    <Uniform DisplayName="Workflow:" ChannelName="WF_select"
              Type="int" Default="-1" ValueType="Popup"
              Name="workflow_sel" Row="1" Col="0" Page="0"
              Tooltip="Workflow Template Selection">
-      <PopupEntry Title="Flux.1 Fill - 12 steps" Value="-1">    <!-- -1 makes it default, will be 0 index-->
+      <PopupEntry Title="Flux1 Fill" Value="-1">    <!-- -1 makes it default, will be 0 index-->
       </PopupEntry>
-      <PopupEntry Title="Flux.2 Klein - 4 steps " Value="1">
-      </PopupEntry>
-      <PopupEntry Title="future WFs" Value="2">
+      <PopupEntry Title="Flux2 Klein" Value="1">
       </PopupEntry>
     </Uniform>
   </Shader>

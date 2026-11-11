@@ -6,7 +6,7 @@
         0
       ],
       "vae": [
-        "23",
+        "54",
         0
       ]
     },
@@ -79,7 +79,7 @@
         0
       ],
       "vae": [
-        "23",
+        "54",
         0
       ],
       "pixels": [
@@ -107,40 +107,29 @@
   },
   "38": {
     "inputs": {
-      "source_path": "/path/to/input",
-      "start_frame": 1,
-      "frame_limit": 0,
-      "input_colorspace": "Linear (sRGB)",
-      "fps_override": 0
+      "source": "/path/to/input.exr",
+      "frame_limit": 1,
+      "pad_to_multiple": 0
     },
-    "class_type": "◎ RadianceDigitalCinemaRead",
+    "class_type": "BCELoadFrames",
     "_meta": {
-      "title": "◎ Radiance Read [BCE:LOAD]"
+      "title": "BCE Load Frames [BCE:LOAD]"
     }
   },
   "39": {
     "inputs": {
       "filename_prefix": "bce_result",
-      "write_mode": "Sequence",
-      "output_format": "Image Sequence — EXR (32-bit)",
-      "fps": 24,
-      "quality": 10,
-      "output_color_space": "Linear (sRGB)",
-      "broadcast_safe": false,
-      "output_path": "",
-      "start_frame": 1,
-      "bit_depth": "16-bit Half Float",
-      "compression": "ZIP",
-      "alpha_mode": "From Image",
-      "custom_metadata": "",
-      "image": [
+      "format": "exr",
+      "format.bit_depth": "32-bit float",
+      "format.input_color_space": "linear",
+      "images": [
         "2",
         0
       ]
     },
-    "class_type": "◎ RadianceDigitalCinemaWrite",
+    "class_type": "SaveImageAdvanced",
     "_meta": {
-      "title": "◎ Radiance Write [BCE:SAVE]"
+      "title": "Save Image (Advanced) [BCE:SAVE]"
     }
   },
   "41": {
@@ -152,7 +141,7 @@
     },
     "class_type": "DualCLIPLoader",
     "_meta": {
-      "title": "DualCLIPLoader"
+      "title": "Load CLIP (Dual)"
     }
   },
   "43": {
@@ -168,9 +157,9 @@
   "45": {
     "inputs": {
       "left": 0,
-      "top": 0,
+      "top": 48,
       "right": 0,
-      "bottom": 0,
+      "bottom": 80,
       "feathering": 0,
       "image": [
         "38",
@@ -245,12 +234,12 @@
     },
     "class_type": "CFGGuider",
     "_meta": {
-      "title": "CFGGuider"
+      "title": "CFG Guider"
     }
   },
   "50": {
     "inputs": {
-      "noise_seed": 3767585632217
+      "noise_seed": 376758563221711
     },
     "class_type": "RandomNoise",
     "_meta": {
@@ -291,6 +280,18 @@
     "class_type": "GetImageSize",
     "_meta": {
       "title": "Get Image Size"
+    }
+  },
+  "54": {
+    "inputs": {
+      "vae": [
+        "23",
+        0
+      ]
+    },
+    "class_type": "LTXVVAEForceFloat32",
+    "_meta": {
+      "title": "🅛🅣🅧 LTXVVAE Force Float32"
     }
   }
 }

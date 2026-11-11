@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 
+import glob
+import io
 import json
 import os
+import shutil
+import signal
 import subprocess
+import tarfile
 import socket
+import struct
 import sys
 import time
 import urllib.error
@@ -18,10 +24,34 @@ SERVER_URL = "http://127.0.0.1:8188"
 
 FRAME_TIMEOUT_MIN = 5  # per-frame timeout in minutes
 FRAME_TIMEOUT_S = FRAME_TIMEOUT_MIN * 60
+CLIP_TIMEOUT_MIN = 60  # whole-clip (LTX) jobs: one prompt, model load + 2-12 min render
+CLIP_TIMEOUT_S = CLIP_TIMEOUT_MIN * 60
+
+# Build deployments take one upload of at most 110 MB per request; stay well under it.
+CHUNK_BYTES = 96_000_000
+UPLOAD_LIMIT_BYTES = 110_000_000
+MAX_CHUNKS = 128  # BCE Load Frames (Chunks) has chunk_01..chunk_128 (must match the node in the Build)
+
+# Comfy's control plane: where a deployment is started and its status read.
+DEPLOY_API_URL = "https://platformapi.comfy.org/deploy/v1"
+DEPLOY_START_TIMEOUT_S = 30 * 60  # a first start stages ~45 GB of models
+GPU_WAIT_S = 5 * 60  # no free GPU after this long: try the next deployment in the list
+
+# The Flame side watches these in <job>/comfy/ for its progress and done/failed notices.
+JOB_COMFY_DIR = ""  # set in main
+LAST_ERROR = ""  # the first real error of the run, for failed.flag
+
+# What is running where, so a cancel can stop it there too: a Cloud or Build job keeps
+# billing after the runner quits. Filled in as each prompt/job is submitted.
+REMOTE_JOB = {}
 
 
 def log(text):
+    global LAST_ERROR
     text = str(text).strip()
+
+    if not LAST_ERROR and text.startswith(("ERROR: ", "Comfy error in ", "/prompt returned ")):
+        LAST_ERROR = text.replace("ERROR: ", "", 1)
 
     noisy_prefixes = (
         "API_JSON=",
@@ -80,11 +110,98 @@ def log(text):
         text = "DONE"
 
     print(f"[BCE] {text}", flush=True)
+    save_status(text)
+
+
+# One line, swapped in whole, so the Flame side never reads half of it.
+def save_status(text):
+    if not JOB_COMFY_DIR:
+        return
+    path = os.path.join(JOB_COMFY_DIR, "status.txt")
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(text.splitlines()[0][:200] if text else "")
+    os.replace(path + ".tmp", path)
+
+
+# A warning the artist must not miss: status.txt only holds the latest line, so these get their
+# own file, and the Flame side posts each one.
+def warn(text):
+    log(f"WARNING: {text}")
+    if JOB_COMFY_DIR:
+        with open(os.path.join(JOB_COMFY_DIR, "warnings.txt"), "a", encoding="utf-8") as f:
+            f.write(text + "\n")
 
 
 def fail(text, code=1):
     log(f"ERROR: {text}")
     raise SystemExit(code)
+
+
+# Every failed way out of the runner ends here (see the bottom of this file).
+def save_failed_flag(error):
+    if isinstance(error, SystemExit):
+        reason = LAST_ERROR or f"exit code {error.code}"
+    else:
+        reason = LAST_ERROR or f"{type(error).__name__}: {error}"
+    log(f"FAILED: {reason}")
+    if JOB_COMFY_DIR:
+        with open(os.path.join(JOB_COMFY_DIR, "failed.flag"), "w", encoding="utf-8") as f:
+            f.write(reason + "\n")
+    play_sound(sound_path("fail"))
+
+
+# The sound setting as it is now, not at launch: an artist turns Done Sound on mid-render before
+# leaving the building, or off during a run of quick SAM jobs. Unreadable config = the launch value.
+def sound_path(kind):
+    try:
+        with open(os.path.expanduser("~/bce/config/config.json"), "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        return str(cfg.get(f"{kind}_sound") or "").strip() if cfg.get(f"{kind}_sound_on", True) else ""
+    except Exception:
+        return os.environ.get(f"BCE_{kind.upper()}_SOUND")
+
+
+# Play a sound file without waiting for it (Setup: Done Sound / Fail Sound). The artist may be
+# across the room while a job renders. Empty path, a missing file or no player = silent.
+# The player's errors land in runner.log, so a sound that won't play says why.
+def play_sound(path):
+    if not path or not os.path.isfile(path):
+        return
+    for player in ("aplay", "afplay"):  # Linux, Mac
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            if os.path.isfile(os.path.join(d, player)):
+                subprocess.Popen([player, "-q", path] if player == "aplay" else [player, path],
+                                 stdout=subprocess.DEVNULL, start_new_session=True)
+                return
+
+
+# An unclamped grade on the plate (-0.06 to 1.36, say) gives goop in the result that looks like a
+# model problem. The first frame is enough: either a clamp is in the tree or it isn't. Runs before
+# any GPU time. oiiotool is optional: a Comfy env with OpenImageIO has it, a cloud-only install may not.
+def warn_plate_range(job_dir, comfy_py=""):
+    frames = sorted(glob.glob(os.path.join(job_dir, "source_frame", "*.exr")))
+    if not frames:
+        return
+
+    oiiotool = shutil.which("oiiotool")
+    if not oiiotool and comfy_py:
+        oiiotool = shutil.which("oiiotool", path=os.path.dirname(comfy_py))
+    if not oiiotool:
+        log("no oiiotool here, skipping the 0-1 range check")
+        return
+
+    low, high = 0.0, 1.0
+    result = subprocess.run([oiiotool, "--stats", frames[0]], capture_output=True, text=True, timeout=120)
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        # "Stats Min: r g b a (float)": RGB only, alpha has its own rules.
+        if line.strip().startswith("Stats Min:"):
+            low = min([low] + [float(v) for v in parts[2:5]])
+        elif line.strip().startswith("Stats Max:"):
+            high = max([high] + [float(v) for v in parts[2:5]])
+
+    if low < -0.002 or high > 1.002:
+        warn(f"source range is {low:.2f} to {high:.2f}, outside 0-1. That can show up as goop in the result. Clamp it before the BCE node unless you meant it.")
 
 
 def port_listening(host, port, timeout_s=0.5):
@@ -220,6 +337,7 @@ def save_done_flag(done_flag_path):
     os.makedirs(os.path.dirname(done_flag_path), exist_ok=True)
     with open(done_flag_path, "w", encoding="utf-8") as f:
         f.write("[BCE] done\n")
+    play_sound(sound_path("done"))
 
 
 # Poll until ComfyUI HTTP server is accepting requests
@@ -268,13 +386,28 @@ def post_prompt(graph):
     if not prompt_id:
         raise RuntimeError(f"no prompt_id: {resp}")
 
+    REMOTE_JOB.update(kind="comfy", prompt_id=prompt_id)
     return prompt_id
+
+
+# A crashed Comfy (out of memory, say) refuses the connection. Without this the runner sits out the
+# whole timeout: up to an hour on a clip. Busy Comfy answers slowly but never refuses.
+def stop_if_comfy_gone(url_error):
+    if isinstance(url_error.reason, ConnectionRefusedError):
+        raise RuntimeError("ComfyUI stopped during the render (crash or out of memory); see comfy_server.log")
+
+
+def log_comfy_errors(history_entry):
+    for kind, data in (history_entry.get("status") or {}).get("messages") or []:
+        if kind == "execution_error":
+            log(f"Comfy error in {data.get('node_type')}: {data.get('exception_message')}")
 
 
 def wait_history(prompt_id, save_nid, timeout_s=FRAME_TIMEOUT_S):
     url = SERVER_URL + f"/history/{prompt_id}"
     t0 = time.time()
     last_log = 0
+    comfy_error = False
 
     while (time.time() - t0) < timeout_s:
         try:
@@ -289,8 +422,17 @@ def wait_history(prompt_id, save_nid, timeout_s=FRAME_TIMEOUT_S):
                 if node_out is not None:
                     log(f"history ready prompt_id={prompt_id} save_nid={save_nid}")
                     return outputs
+
+                if (out.get("status") or {}).get("status_str") == "error":
+                    comfy_error = True
+                    log_comfy_errors(out)
+        except urllib.error.URLError as e:
+            stop_if_comfy_gone(e)
         except Exception:
             pass
+
+        if comfy_error:
+            raise RuntimeError("Comfy reported an error on this workflow")
 
         now = time.time()
         if (now - last_log) >= 10:
@@ -315,7 +457,10 @@ def wait_prompt_done(prompt_id, timeout_s=FRAME_TIMEOUT_S):
 
             if prompt_id in hist:
                 log(f"history ready prompt_id={prompt_id}")
+                log_comfy_errors(hist[prompt_id])
                 return hist[prompt_id]
+        except urllib.error.URLError as e:
+            stop_if_comfy_gone(e)
         except Exception:
             pass
 
@@ -340,9 +485,11 @@ def get_save_info(wf):
 
     if save_type == "SaveImage":
         out_ext = "png"
+    elif save_type == "SaveImageAdvanced":
+        out_ext = (n_save.get("inputs") or {}).get("format") or "png"
     elif save_type == "SaveEXR":
         out_ext = "exr"
-    elif "RadianceDigitalCinemaWrite" in save_type:
+    elif "RadianceDigitalCinemaWrite" in save_type or save_type == "BCESaveFrames":
         out_ext = "exr"
     else:
         raise RuntimeError(f"Unsupported [BCE:SAVE] node type: {save_type}")
@@ -370,7 +517,7 @@ def patch_iter_graph(graph, save_nid, save_type, iter_idx):
     elif "RadianceDigitalCinemaWrite" in save_type:
         ins["start_frame"] = int(iter_idx)
         ins["write_mode"] = "Sequence"
-    elif save_type == "SaveImage":
+    elif save_type in ("SaveImage", "SaveImageAdvanced"):
         pass
     else:
         raise RuntimeError(f"Unsupported save_type: {save_type}")
@@ -449,49 +596,6 @@ def read_seed_patch(manifest_path):
         "node_id": node_id,
         "input": input_name,
     }
-
-
-def resolve_local_output(iter_idx, out_dir, base_prefix, out_ext):
-    dst_path = os.path.join(out_dir, f"{base_prefix}.{iter_idx:04d}.{out_ext}")
-
-    t0 = time.time()
-    last_log = 0
-
-    while (time.time() - t0) < 120.0:
-        matches = []
-
-        for name in os.listdir(out_dir):
-            if not name.lower().endswith(f".{out_ext}"):
-                continue
-            if not name.startswith(base_prefix):
-                continue
-
-            full = os.path.join(out_dir, name)
-            if not os.path.isfile(full):
-                continue
-
-            matches.append(full)
-
-        if matches:
-            matches.sort(key=os.path.getmtime, reverse=True)
-            src_path = matches[0]
-
-            if src_path != dst_path:
-                if os.path.exists(dst_path):
-                    os.remove(dst_path)
-                os.rename(src_path, dst_path)
-
-            return dst_path
-
-        now = time.time()
-        if (now - last_log) >= 5:
-            elapsed = int(now - t0)
-            log(f"waiting for local saved file... {elapsed}s")
-            last_log = now
-
-        time.sleep(0.25)
-
-    raise TimeoutError(f"timeout waiting for local saved file for prefix: {base_prefix}")
 
 
 def start_comfy_server(comfy_py, comfy_root, src_dir, out_dir, comfy_server_log):
@@ -581,6 +685,20 @@ def download_view_file(view_url, rec, dst_path, default_type, headers=None):
             if not chunk:
                 break
             f.write(chunk)
+
+
+# SAM Mask: Save Image returns one PNG per frame, in order. Store them as <base>.0001.png ...
+# so the result .clip written at launch finds them. Local Comfy already wrote them into
+# out_dir, so just rename; cloud downloads each one.
+def store_sam_mattes(records, out_dir, result_name_base, view_url, headers=None):
+    for i, rec in enumerate(records, start=1):
+        dst = os.path.join(out_dir, f"{result_name_base}.{i:04d}.png")
+        local = os.path.join(out_dir, rec.get("subfolder") or "", rec.get("filename") or "")
+        if view_url is None and os.path.isfile(local):
+            os.replace(local, dst)
+        else:
+            download_view_file(view_url or f"{SERVER_URL}/view", rec, dst, "output", headers=headers)
+    log(f"stored {len(records)} matte frame(s) as {result_name_base}.####.png")
 
 
 def _http_json(method, url, headers=None, data=None, timeout=120):
@@ -774,7 +892,8 @@ def upload_video(cloud_url, auth_headers, input_path):
         timeout=120,
     )
 
-    blob = upload_data.get("asset_hash") or upload_data.get("name")
+    # Cloud renamed asset_hash to hash (2026-10); the display name alone doesn't resolve.
+    blob = upload_data.get("asset_hash") or upload_data.get("hash") or upload_data.get("name")
     if not blob:
         return None
 
@@ -832,7 +951,7 @@ def run_local(api_json, comfy_py, comfy_root):
             proc, proc_log = start_comfy_server(comfy_py, comfy_root, input_dir, out_dir, comfy_server_log)
             log(f"comfy_pid={proc.pid}")
             if not wait_for_comfy("127.0.0.1", 8188, 30.0):
-                raise SystemExit(10)
+                fail("local ComfyUI did not come up in 30s; see comfy_server.log", 10)
 
             graph = load_json(api_json)
 
@@ -840,17 +959,15 @@ def run_local(api_json, comfy_py, comfy_root):
             if not n_load:
                 fail("Could not find [BCE:LOAD] node", 44)
             n_load["inputs"]["video"] = transport_name
-            n_load["inputs"]["frame_load_cap"] = 1 if next_action == "preview" else 0
+            n_load["inputs"]["frame_load_cap"] = 0  # the transport movie holds just the range
 
             _nid, n_preview = find_by_tag(graph, "[BCE:PREVIEW]")
             if n_preview:
                 n_preview["inputs"]["fps"] = fps
 
             _nid, n_save_node = find_by_tag(graph, "[BCE:SAVE]")
-            if n_save_node:
-                n_save_node["inputs"]["frame_rate"] = fps
-                if next_action == "render":
-                    n_save_node["inputs"]["filename_prefix"] = result_name_base
+            if n_save_node and next_action == "render":
+                n_save_node["inputs"]["filename_prefix"] = result_name_base
 
             try:
                 prompt_id = post_prompt(graph)
@@ -875,9 +992,9 @@ def run_local(api_json, comfy_py, comfy_root):
                 result_kind = "preview"
             else:
                 output_tag = "[BCE:SAVE]"
-                output_array = "gifs"
+                output_array = "images"
                 output_default_type = "output"
-                local_name = f"{result_name_base}_matte.mp4"
+                local_name = None
                 result_kind = "matte"
 
             output_nid, output_node = find_by_tag(graph, output_tag)
@@ -898,12 +1015,15 @@ def run_local(api_json, comfy_py, comfy_root):
             if not records:
                 fail(f"{output_tag} has no {output_array}", 56)
             rec = records[0]
-
-            dst = os.path.join(out_dir, local_name)
             log("WRITING PREVIEW" if result_kind == "preview" else "WRITING MATTE")
 
             try:
-                download_view_file(f"{SERVER_URL}/view", rec, dst, output_default_type)
+                if result_kind == "matte":
+                    store_sam_mattes(records, out_dir, result_name_base, None)
+                    dst = os.path.join(out_dir, f"{result_name_base}.0001.png")
+                else:
+                    dst = os.path.join(out_dir, local_name)
+                    download_view_file(f"{SERVER_URL}/view", rec, dst, output_default_type)
             except urllib.error.HTTPError as e:
                 err = e.read().decode("utf-8", errors="replace")
                 fail(f"download failed: HTTP {e.code} {err}", 58)
@@ -915,14 +1035,97 @@ def run_local(api_json, comfy_py, comfy_root):
 
             sam["last_prompt_id"] = prompt_id
             sam["last_result_kind"] = result_kind
-            sam["last_result_movie"] = dst
+            sam["last_result_movie"] = dst if result_kind == "preview" else ""
+            sam["last_result_frames"] = len(records) if result_kind == "matte" else 0
             sam["last_result_display_name"] = rec.get("display_name", "")
             sam["last_result_blob"] = rec.get("filename", "")
-            sam["next_action"] = "render"
             with open(manifest_path, "w", encoding="utf-8") as f:
                 json.dump(manifest, f, indent=2)
 
             save_done_flag(done_flag)
+            log("DONE")
+
+        finally:
+            _shutdown_comfy(proc, proc_log)
+        return
+
+    # --- Whole clip (LTX Alpha) local and LAN ---
+    if manifest.get("clip"):
+        clip = manifest["clip"]
+        frames = int(clip["frames"])
+        frames_sent = int(clip["frames_sent"])
+
+        proc = None
+        proc_log = None
+        try:
+            if mode == "local":
+                proc, proc_log = start_comfy_server(comfy_py, comfy_root, src_dir, out_dir, comfy_server_log)
+                log(f"comfy_pid={proc.pid}")
+                if not wait_for_comfy("127.0.0.1", 8188, 30.0):
+                    fail("local ComfyUI did not come up in 30s; see comfy_server.log", 10)
+            else:
+                wait_for_server(timeout_s=30.0)
+
+            graph = load_json(api_json)
+
+            _nid, n_fps = find_by_tag(graph, "[BCE:FPS]")
+            # A number node takes "value"; a Create Video node carries its own "fps".
+            if n_fps and clip.get("fps"):
+                key = "fps" if "fps" in n_fps["inputs"] else "value"
+                n_fps["inputs"][key] = float(clip["fps"])
+
+            _save_nid, _save_type, base_prefix, out_ext = get_save_info(graph)
+            log(f"frames={frames} frames_sent={frames_sent} fps={clip.get('fps')}")
+
+            try:
+                prompt_id = post_prompt(graph)
+            except urllib.error.HTTPError as e:
+                err = e.read().decode("utf-8", errors="replace")
+                log(f"/prompt returned {e.code}")
+                log(err)
+                workflow_failure_messages(mode)
+                raise SystemExit(30)
+            except Exception as e:
+                log(f"ERROR: {e}")
+                workflow_failure_messages(mode)
+                raise SystemExit(30)
+
+            log(f"queued prompt_id={prompt_id}")
+
+            try:
+                hist = wait_prompt_done(prompt_id, timeout_s=CLIP_TIMEOUT_S)
+            except Exception as e:
+                log(f"ERROR: {e}")
+                workflow_failure_messages(mode)
+                raise SystemExit(31)
+
+            # A long job that errors in Comfy still lands in /history; say why instead of "missing frames".
+            status = hist.get("status") or {}
+            if status.get("status_str") == "error":
+                workflow_failure_messages(mode)
+                raise SystemExit(32)
+
+            missing = [
+                i for i in range(1, frames + 1)
+                if not os.path.isfile(os.path.join(out_dir, f"{base_prefix}.{i:04d}.{out_ext}"))
+            ]
+            if missing:
+                fail(f"expected Radiance output missing: {len(missing)} of {frames} frames, first {missing[0]:04d}", 33)
+
+            # 8n+1 padding frames never import; remove them so the folder matches the .clip.
+            for i in range(frames + 1, frames_sent + 1):
+                pad = os.path.join(out_dir, f"{base_prefix}.{i:04d}.{out_ext}")
+                if os.path.isfile(pad):
+                    os.remove(pad)
+
+            # Radiance makes an empty <prefix>_<timestamp>/ folder for multi-frame writes with an absolute prefix.
+            for name in os.listdir(out_dir):
+                path = os.path.join(out_dir, name)
+                if name.startswith(f"{base_prefix}_") and os.path.isdir(path) and not os.listdir(path):
+                    os.rmdir(path)
+
+            save_done_flag(done_flag)
+            log(f"{frames} frames complete")
             log("DONE")
 
         finally:
@@ -944,7 +1147,7 @@ def run_local(api_json, comfy_py, comfy_root):
             )
             log(f"comfy_pid={proc.pid}")
             if not wait_for_comfy("127.0.0.1", 8188, 30.0):
-                raise SystemExit(10)
+                fail("local ComfyUI did not come up in 30s; see comfy_server.log", 10)
         elif mode == "lan":
             wait_for_server(timeout_s=30.0)
         else:
@@ -991,8 +1194,19 @@ def run_local(api_json, comfy_py, comfy_root):
                     if not os.path.isfile(expected_path):
                         raise RuntimeError(f"expected Radiance output missing: {expected_path}")
                 else:
-                    wait_history(prompt_id, save_nid, timeout_s=FRAME_TIMEOUT_S)
-                    expected_path = resolve_local_output(i, out_dir, base_prefix, out_ext)
+                    # Core save nodes name files <prefix>_00001_.exr in Comfy's output folder and
+                    # say so in /history. Local Comfy's output folder is this job's comfy_out, so
+                    # rename in place; a LAN render node keeps its own, so download it.
+                    outputs = wait_history(prompt_id, save_nid, timeout_s=FRAME_TIMEOUT_S)
+                    node_out = outputs.get(str(save_nid)) or outputs.get(save_nid) or {}
+                    records = node_out.get("images") or []
+                    if not records:
+                        raise RuntimeError("history has no saved image for [BCE:SAVE]")
+                    local = os.path.join(out_dir, records[0].get("subfolder") or "", records[0].get("filename") or "")
+                    if mode == "local" and os.path.isfile(local):
+                        os.replace(local, expected_path)
+                    else:
+                        download_view_file(f"{SERVER_URL}/view", records[0], expected_path, "output")
             except Exception as e:
                 log(f"ERROR: {e}")
                 workflow_failure_messages(mode)
@@ -1006,6 +1220,435 @@ def run_local(api_json, comfy_py, comfy_root):
 
     finally:
         _shutdown_comfy(proc, proc_log)
+
+
+#-------------------------------------
+# Comfy Build deployment (whole-clip LTX jobs, v2 API)
+#-------------------------------------
+
+
+# Pack EXR frames into uncompressed tar chunks of whole frames, in memory.
+# The cloud renames uploads to content hashes, so a folder of frames loses its
+# order; names inside a tar survive. Fixed header fields make the same frames
+# give the same bytes, so a re-launch uploads nothing new (the cloud dedups by hash).
+EXR_MAGIC = 20000630
+EXR_MULTIPART = 0x1000
+EXR_LONG_NAMES = 0x400
+
+
+# Read a multi-part scanline EXR as raw parts, without decoding pixels.
+# Consumes an EXR path; returns ([(header attributes, chunks), ...], version), or None for a single-part file
+def read_exr_parts(path):
+    with open(path, "rb") as f:
+        b = f.read()
+    magic, version = struct.unpack_from("<ii", b, 0)
+    if magic != EXR_MAGIC:
+        fail(f"not an EXR: {path}", 41)
+    if not version & EXR_MULTIPART:
+        return None
+
+    # Headers: attributes (name\0 type\0 size value) up to an empty name; an empty header ends the list.
+    pos = 8
+    headers = []
+    while b[pos] != 0:
+        attrs = []
+        while b[pos] != 0:
+            name_end = b.index(b"\0", pos)
+            type_end = b.index(b"\0", name_end + 1)
+            size = struct.unpack_from("<i", b, type_end + 1)[0]
+            attrs.append((b[pos:name_end], b[name_end + 1:type_end], b[type_end + 5:type_end + 5 + size]))
+            pos = type_end + 5 + size
+        headers.append(attrs)
+        pos += 1
+    pos += 1
+
+    # One offset table per part, in order. A multi-part chunk is part number, y, size, data;
+    # the single-part form is the same without the part number, so that's what we keep.
+    parts = []
+    for attrs in headers:
+        values = {name: value for name, _type, value in attrs}
+        if not values[b"type"].startswith(b"scanlineimage"):
+            fail(f"{os.path.basename(path)}: only scanline EXR parts can be split", 41)
+        count = struct.unpack("<i", values[b"chunkCount"])[0]
+        offsets = struct.unpack_from(f"<{count}Q", b, pos)
+        pos += 8 * count
+        chunks = [b[o + 4:o + 12 + struct.unpack_from("<i", b, o + 8)[0]] for o in offsets]
+        parts.append((attrs, chunks))
+    return parts, version
+
+
+# Write one part as a plain single-part EXR; the compressed chunks are copied as they are.
+# Consumes the output path, header attributes, chunks and the source version; replaces the file atomically
+def write_exr_part(path, attrs, chunks, version):
+    head = b"".join(
+        name + b"\0" + typ + b"\0" + struct.pack("<i", len(value)) + value
+        for name, typ, value in attrs
+        if name not in (b"name", b"type", b"chunkCount")  # multi-part only
+    ) + b"\0"
+    offsets = []
+    o = 8 + len(head) + 8 * len(chunks)
+    for c in chunks:
+        offsets.append(o)
+        o += len(c)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(struct.pack("<ii", EXR_MAGIC, 2 | (version & EXR_LONG_NAMES)))
+        f.write(head)
+        f.write(struct.pack(f"<{len(chunks)}Q", *offsets))
+        f.write(b"".join(chunks))
+    os.replace(tmp, path)
+
+
+# One EXR part as "name: channel, channel, ..." for the log (chlist = name\0 + 16 bytes, ends on \0)
+# Consumes a part's header attributes; returns a string
+def exr_part_summary(attrs):
+    values = {name: value for name, _type, value in attrs}
+    chlist = values.get(b"channels", b"")
+    channels = []
+    pos = 0
+    while pos < len(chlist) and chlist[pos] != 0:
+        end = chlist.index(b"\0", pos)
+        channels.append(chlist[pos:end].decode(errors="replace"))
+        pos = end + 1 + 16
+    return f"{values.get(b'name', b'?').decode(errors='replace')}: {', '.join(channels)}"
+
+
+# The clean frame (Clean Plate, Clean Masked) arrives as the second layer of every plate EXR (one
+# Multi-Channel Write in Flame). Pull it out of the first frame into <keyframe>.exr, then rewrite every
+# frame as plate only: half the disk straight away, and the cloud upload is back to plate size.
+# Clean Masked's matte has to stay with the plate as its alpha, so a third part (Flame writing the
+# matte as its own part) stops the job rather than quietly dropping the matte.
+# Consumes job dir and manifest; writes source_frame/<keyframe name_base>.exr
+def split_keyframe_layer(job_dir, manifest):
+    keyframe = manifest.get("keyframe")
+    if not keyframe:
+        return
+    src_dir = os.path.join(job_dir, "source_frame")
+    source = (manifest.get("files") or {}).get("source")
+    key_path = os.path.join(src_dir, f"{keyframe['name_base']}.exr")
+
+    t0 = time.time()
+    split = 0
+    for path in sorted(glob.glob(os.path.join(src_dir, f"{source}.*.exr"))):
+        read = read_exr_parts(path)
+        if read is None:
+            continue  # already plate only
+        parts, version = read
+        if split == 0:
+            log(f"{os.path.basename(path)} layers: " + "; ".join(exr_part_summary(attrs) for attrs, _chunks in parts))
+        if len(parts) < 2:
+            fail(f"{os.path.basename(path)} has one layer; the Clean Frame layer is missing", 41)
+        if len(parts) > 2:
+            fail(f"{os.path.basename(path)} has {len(parts)} layers, BCE expects plate + keyframe (see layers above)", 41)
+        if split == 0:
+            write_exr_part(key_path, *parts[1], version)
+        write_exr_part(path, *parts[0], version)
+        split += 1
+
+    if not os.path.isfile(key_path):
+        fail(f"a Clean Frame was plugged in, but no keyframe layer was found in {src_dir}", 41)
+    if split:
+        log(f"keyframe {os.path.basename(key_path)} split out; {split} frames now plate only ({time.time() - t0:.1f}s)")
+
+
+def pack_frame_chunks(paths):
+    chunks = []
+    group = []
+    size = 0
+    for path in paths:
+        frame_size = os.path.getsize(path) + 1024  # tar header + padding
+        if group and size + frame_size > CHUNK_BYTES:
+            chunks.append(group)
+            group, size = [], 0
+        group.append(path)
+        size += frame_size
+    if group:
+        chunks.append(group)
+
+    # Say so before uploading anything: someone will send 8K.
+    largest = max(os.path.getsize(path) for path in paths)
+    if largest > UPLOAD_LIMIT_BYTES:
+        fail(f"source too big for cloud: one frame is {largest / 1e6:.0f} MB, an upload takes {UPLOAD_LIMIT_BYTES / 1e6:.0f} MB. Crop it, or render local.", 42)
+    if len(chunks) > MAX_CHUNKS:
+        total = sum(os.path.getsize(path) for path in paths)
+        fail(f"source too big for cloud: {total / 1e9:.1f} GB, BCE Load Frames takes about {MAX_CHUNKS * CHUNK_BYTES / 1e9:.1f} GB. Crop it, shorten the range, or render local.", 42)
+
+    for group in chunks:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            for path in group:
+                info = tarfile.TarInfo(os.path.basename(path))
+                info.size = os.path.getsize(path)
+                info.mtime = 0
+                info.mode = 0o644
+                with open(path, "rb") as f:
+                    tar.addfile(info, f)
+        yield buf.getvalue()
+
+
+def build_upload(base, headers, name, data):
+    # file_path must come before the file: the server stops reading fields at "file".
+    body, content_type = _multipart_form_data(
+        fields={"content_type": "application/x-tar", "file_path": name},
+        files={"file": (name, data, "application/x-tar")},
+    )
+    asset = _http_json(
+        "POST",
+        f"{base}/api/v2/assets",
+        headers={**headers, "Content-Type": content_type, "Idempotency-Key": str(uuid.uuid4())},
+        data=body,
+        timeout=600,
+    )
+    return asset["id"]
+
+
+# A stopped deployment takes no jobs: start it and wait until it is ready.
+# It scales to zero workers when idle (--min 0), so leaving it ready costs no GPU time.
+# Returns False when no GPU of its class turns up in time; that deployment is stopped
+# again so it can't grab a card later and bill while the job runs somewhere else.
+def build_ensure_running(deployment, api_key):
+    # The control plane takes an account key as X-API-Key; a sign-in token as Bearer.
+    if api_key.startswith("comfyui-"):
+        headers = {"X-API-Key": api_key}
+    else:
+        headers = {"Authorization": f"Bearer {api_key}"}
+    url = f"{DEPLOY_API_URL}/deployments/{deployment}"
+
+    record = _http_json("GET", url, headers=headers, timeout=60)
+    status = record.get("status")
+    if status == "ready":
+        return True
+    if status in ("stopped", "failed"):
+        log(f"{deployment}: {status}, starting it")
+        _http_json("POST", f"{url}/start", headers=headers, data=b"", timeout=60)
+
+    t0 = time.time()
+    gpu_wait_since = None
+    last_log = 0
+    while status != "ready":
+        if status in ("stop_failed", "unhealthy"):
+            fail(f"{deployment} is {status}; check it at platform.comfy.org", 24)
+        if (time.time() - t0) > DEPLOY_START_TIMEOUT_S:
+            fail(f"{deployment} still {status} after {DEPLOY_START_TIMEOUT_S // 60} min", 24)
+
+        # Staging models on a first start is real work; only time spent waiting for a GPU counts.
+        step = (record.get("progress") or {}).get("step")
+        if step == "waiting_for_worker":
+            gpu_wait_since = gpu_wait_since or time.time()
+            if (time.time() - gpu_wait_since) > GPU_WAIT_S:
+                gpu = (record.get("computeConfig") or {}).get("gpuClass")
+                region = (record.get("computeConfig") or {}).get("region")
+                log(f"{deployment}: no {gpu} free in region {region} after {GPU_WAIT_S // 60} min; stopping it")
+                _http_json("POST", f"{url}/stop", headers=headers, data=b"", timeout=60)
+                return False
+
+        if (time.time() - last_log) >= 30:
+            log(f"{deployment}: {status} {step or ''} ({int(time.time() - t0)}s)")
+            last_log = time.time()
+        time.sleep(10)
+        record = _http_json("GET", url, headers=headers, timeout=60)
+        status = record.get("status")
+
+    log(f"{deployment}: ready ({int(time.time() - t0)}s)")
+    return True
+
+
+# Submit, retrying only while the deployment is still waking up (429). Never resubmit
+# after a timeout: the job may exist, and a second submit is a second billed job.
+def build_submit(base, headers, graph):
+    body = json.dumps({"workflow": graph}).encode("utf-8")
+    key = str(uuid.uuid4())
+    t0 = time.time()
+    while True:
+        try:
+            return _http_json(
+                "POST",
+                f"{base}/api/v2/jobs",
+                headers={**headers, "Content-Type": "application/json", "Idempotency-Key": key},
+                data=body,
+                timeout=120,
+            )
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or (time.time() - t0) > 900:
+                err = e.read().decode("utf-8", errors="replace")
+                fail(f"job submit refused: HTTP {e.code} {err[:1500]}", 30)
+            wait = int(e.headers.get("Retry-After") or 15)
+            log(f"deployment not ready yet (HTTP 429), retrying in {wait}s")
+            time.sleep(wait)
+            key = str(uuid.uuid4())  # a refused submit releases its key; a new one is cleaner
+
+
+# Run a whole-clip job on our own Comfy Build deployment
+# Consumes API JSON path; uploads frame chunks, submits, polls, downloads EXRs
+def run_build(api_json):
+    # One or more deployment ids, comma-separated, in order of preference (e.g. an RTX PRO 6000
+    # deployment, then an H100 one of the same Build). The first that gets a GPU runs the job.
+    # Comfy's site hands out the full https://<id>.run.comfy.app URL, so take that too: keep the id.
+    deployments = [d.strip().split("//")[-1].split(".")[0] for d in os.environ.get("BCE_CLOUD_DEPLOYMENT", "").split(",") if d.strip()]
+    api_key = os.environ.get("BCE_CLOUD_API_KEY", "").strip()
+    if not deployments:
+        fail("BCE_CLOUD_DEPLOYMENT not set (BCE Setup > Build Deployment)", 2)
+    if not api_key:
+        fail("BCE_CLOUD_API_KEY not set", 2)
+    headers = {"Authorization": f"Bearer {api_key}"}
+
+    job_dir = os.path.dirname(os.path.dirname(api_json))
+    src_dir = os.path.join(job_dir, "source_frame")
+    out_dir = os.path.join(job_dir, "comfy_out")
+    manifest_path = os.path.join(job_dir, "manifest.json")
+    done_flag = os.path.join(job_dir, "comfy", "done.flag")
+    os.makedirs(out_dir, exist_ok=True)
+
+    manifest = load_json(manifest_path)
+    clip = manifest["clip"]
+    files = manifest.get("files") or {}
+    frames = int(clip["frames"])
+    frames_sent = int(clip["frames_sent"])
+    result_name_base = files.get("result") or ""
+
+    log(f"API_JSON={api_json}")
+    log(f"DEPLOYMENTS={', '.join(deployments)}")
+    log(f"frames={frames} frames_sent={frames_sent} fps={clip.get('fps')}")
+
+    graph = load_json(api_json)
+    load_nid, n_load = find_by_tag(graph, "[BCE:LOAD]")
+    save_nid, n_save = find_by_tag(graph, "[BCE:SAVE]")
+    if not n_load or n_load.get("class_type") != "BCELoadFrames":
+        fail("cloud needs [BCE:LOAD] on a BCE Load Frames node", 44)
+    if not n_save or n_save.get("class_type") != "BCESaveFrames":
+        fail("cloud needs [BCE:SAVE] on a BCE Save Frames node", 45)
+
+    source_frames = sorted(
+        os.path.join(src_dir, name) for name in os.listdir(src_dir)
+        if name.startswith(f"{files.get('source')}.") and name.endswith(".exr")
+    )[:frames_sent]
+    if len(source_frames) < frames_sent:
+        fail(f"only {len(source_frames)} of {frames_sent} source frames in {src_dir}", 41)
+
+    for deployment in deployments:
+        if build_ensure_running(deployment, api_key):
+            break
+    else:
+        fail("no Build deployment got a GPU; try again later or add another GPU class/region", 25)
+    base = f"https://{deployment}.run.comfy.app"
+    log(f"BUILD={base}")
+
+    # --- upload ---
+    refs = []
+    t0 = time.time()
+    for i, data in enumerate(pack_frame_chunks(source_frames), 1):
+        name = f"{result_name_base}_chunk{i:02d}.tar"
+        asset_id = build_upload(base, headers, name, data)
+        refs.append({"__type": "core/ASSET", "info": {"id": asset_id, "file_path": name}})
+        log(f"uploaded chunk {i}: {len(data) / 1e6:.1f} MB ({int(time.time() - t0)}s so far)")
+
+    # A keyframe loader (Clean Plate's clean frame) goes up as one more small chunk.
+    key_nid, n_key = find_by_tag(graph, "[BCE:KEYFRAME]")
+    if n_key:
+        key_frames = sorted(glob.glob(n_key["inputs"]["source"]))[:1]
+        if not key_frames:
+            fail(f"no keyframe found at {n_key['inputs']['source']}", 41)
+        name = f"{result_name_base}_key.tar"
+        asset_id = build_upload(base, headers, name, next(pack_frame_chunks(key_frames)))
+        n_key["class_type"] = "BCELoadFramesChunks"
+        n_key["inputs"]["source"] = ""
+        n_key["inputs"]["chunk_01"] = {"__type": "core/ASSET", "info": {"id": asset_id, "file_path": name}}
+        log(f"uploaded keyframe {os.path.basename(key_frames[0])}")
+
+    # --- patch for the worker ---
+    # Graphs carry the small BCE Load Frames; its chunk-fed twin takes the uploads (one asset per input).
+    n_load["class_type"] = "BCELoadFramesChunks"
+    load_inputs = n_load["inputs"]
+    load_inputs["source"] = ""
+    load_inputs["frame_limit"] = frames_sent
+    for i in range(1, MAX_CHUNKS + 1):
+        load_inputs[f"chunk_{i:02d}"] = refs[i - 1] if i <= len(refs) else ""
+
+    # Relative prefix = the worker's output folder, so the job reports (and returns) every frame.
+    n_save["inputs"]["filename_prefix"] = result_name_base
+    n_save["inputs"]["start_frame"] = 1
+
+    _nid, n_fps = find_by_tag(graph, "[BCE:FPS]")
+    # A number node takes "value"; a Create Video node carries its own "fps".
+    if n_fps and clip.get("fps"):
+        key = "fps" if "fps" in n_fps["inputs"] else "value"
+        n_fps["inputs"][key] = float(clip["fps"])
+
+    # --- submit and poll ---
+    job = build_submit(base, headers, graph)
+    job_id = job["id"]
+    REMOTE_JOB.update(kind="build", url=f"{base}/api/v2/jobs/{job_id}/cancel", headers=headers)
+    log(f"JOB SUBMITTED id={job_id}")
+
+    t0 = time.time()
+    last_log = 0
+    while True:
+        try:
+            job = _http_json("GET", f"{base}/api/v2/jobs/{job_id}", headers=headers, timeout=60)
+        except Exception as e:
+            log(f"poll error (will retry): {e}")
+            time.sleep(10)
+            continue
+
+        status = job.get("status")
+        if status in ("succeeded", "failed", "canceled", "expired"):
+            break
+        if (time.time() - t0) > CLIP_TIMEOUT_S:
+            fail(f"job {job_id} still {status} after {CLIP_TIMEOUT_MIN} min; cancel it in platform.comfy.org", 31)
+        if (time.time() - last_log) >= 10:
+            progress = job.get("progress") or {}
+            # The Build says "running" for a job still waiting for a worker (cold start, or queued
+            # behind another job); only a start time means a GPU has it.
+            if not job.get("started_at"):
+                log(f"waiting for GPU {int(time.time() - t0)}s")
+            elif not progress.get("message") and 0 < int(progress.get("nodes_total") or 0) - 2 <= int(progress.get("nodes_done") or 0):
+                # After the last node the Build decodes, writes and stores every frame with no node
+                # name to show: minutes of a bare "running" on a long shot.
+                log(f"saving results on the Build {int(time.time() - t0)}s")
+            else:
+                # Sampler progress in quarters: "50%" is a new phase in the Flame console, steps are not.
+                # The Build's own overall value counts nodes, so it reads 85% with the sampler (where the
+                # time goes) half done; step/steps tracks the wait.
+                steps = int(progress.get("steps") or 0)
+                quarter = int(int(progress.get("step") or 0) * 4 / steps) * 25 if steps else 0
+                done = f" {quarter}%" if quarter in (25, 50, 75) else ""
+                log(f"{status} {int(time.time() - t0)}s {progress.get('message') or ''}{done}")
+            last_log = time.time()
+        time.sleep(3)
+
+    if status != "succeeded":
+        error = job.get("error") or {}
+        log(f"Comfy error in {error.get('class_type')}: {error.get('message')}")
+        fail(f"job {job_id} {status}", 32)
+
+    # --- download ---
+    outputs = [o for o in job.get("outputs") or [] if str(o.get("node_id")) == str(save_nid)]
+    log(f"getting results: {len(outputs)} frames")
+    for n, o in enumerate(outputs, 1):
+        if n == len(outputs) // 2:
+            log("getting results: half done")
+        name = os.path.basename(o["name"])
+        with urllib.request.urlopen(o["url"], timeout=600) as resp, open(os.path.join(out_dir, name), "wb") as f:
+            while chunk := resp.read(1 << 20):
+                f.write(chunk)
+    log(f"downloaded {len(outputs)} frames")
+
+    missing = [
+        i for i in range(1, frames + 1)
+        if not os.path.isfile(os.path.join(out_dir, f"{result_name_base}.{i:04d}.exr"))
+    ]
+    if missing:
+        fail(f"returned frames missing: {len(missing)} of {frames}, first {missing[0]:04d}", 33)
+
+    # 8n+1 padding frames never import; remove them so the folder matches the .clip.
+    for i in range(frames + 1, frames_sent + 1):
+        pad = os.path.join(out_dir, f"{result_name_base}.{i:04d}.exr")
+        if os.path.isfile(pad):
+            os.remove(pad)
+
+    save_done_flag(done_flag)
+    log(f"{frames} frames complete")
+    log("DONE")
 
 
 # Execute a BCE job against Comfy Cloud
@@ -1069,17 +1712,15 @@ def run_cloud(api_json):
         if not n_load:
             fail("Could not find [BCE:LOAD] node", 44)
         n_load["inputs"]["video"] = uploaded_blob
-        n_load["inputs"]["frame_load_cap"] = 1 if next_action == "preview" else 0
+        n_load["inputs"]["frame_load_cap"] = 0  # the transport movie holds just the range
 
         _nid, n_preview = find_by_tag(graph, "[BCE:PREVIEW]")
         if n_preview:
             n_preview["inputs"]["fps"] = fps
 
         _nid, n_save_node = find_by_tag(graph, "[BCE:SAVE]")
-        if n_save_node:
-            n_save_node["inputs"]["frame_rate"] = fps
-            if next_action == "render":
-                n_save_node["inputs"]["filename_prefix"] = result_name_base
+        if n_save_node and next_action == "render":
+            n_save_node["inputs"]["filename_prefix"] = result_name_base
 
         try:
             submit_data = _http_json(
@@ -1091,6 +1732,9 @@ def run_cloud(api_json):
             )
         except urllib.error.HTTPError as e:
             err = e.read().decode("utf-8", errors="replace")
+            # The workflow is fine, so skip the "open it in ComfyUI" advice: nothing ran.
+            if e.code == 402:
+                fail(f"Comfy Cloud: out of credits or no subscription, nothing ran. Check platform.comfy.org. ({err})", 48)
             workflow_failure_messages("cloud")
             fail(f"submit failed: HTTP {e.code} {err}", 48)
         except Exception as e:
@@ -1100,6 +1744,7 @@ def run_cloud(api_json):
         prompt_id = submit_data.get("prompt_id")
         if not prompt_id:
             fail(f"submit response missing prompt_id: {submit_data}", 49)
+        REMOTE_JOB.update(kind="cloud", prompt_id=prompt_id, url=cloud_url, headers=auth_headers)
         log("JOB SUBMITTED")
 
         t0 = time.time()
@@ -1113,7 +1758,7 @@ def run_cloud(api_json):
                     timeout=60,
                 )
                 status = status_data.get("status", "")
-                if status in ("success", "completed", "failed", "cancelled", "non_retryable_error"):
+                if status in ("success", "completed", "failed", "error", "cancelled", "non_retryable_error"):
                     break
             except Exception:
                 pass
@@ -1153,9 +1798,9 @@ def run_cloud(api_json):
             result_kind = "preview"
         else:
             output_tag = "[BCE:SAVE]"
-            output_array = "gifs"
+            output_array = "images"
             output_default_type = "output"
-            local_name = f"{result_name_base}_matte.mp4"
+            local_name = None
             result_kind = "matte"
 
         output_nid, output_node = find_by_tag(graph, output_tag)
@@ -1168,12 +1813,15 @@ def run_cloud(api_json):
         if not records:
             fail(f"{output_tag} has no {output_array}", 56)
         rec = records[0]
-
-        dst = os.path.join(out_dir, local_name)
         log("WRITING PREVIEW" if result_kind == "preview" else "WRITING MATTE")
 
         try:
-            download_view_file(f"{cloud_url}/api/view", rec, dst, output_default_type, headers=auth_headers)
+            if result_kind == "matte":
+                store_sam_mattes(records, out_dir, result_name_base, f"{cloud_url}/api/view", headers=auth_headers)
+                dst = os.path.join(out_dir, f"{result_name_base}.0001.png")
+            else:
+                dst = os.path.join(out_dir, local_name)
+                download_view_file(f"{cloud_url}/api/view", rec, dst, output_default_type, headers=auth_headers)
         except urllib.error.HTTPError as e:
             err = e.read().decode("utf-8", errors="replace")
             fail(f"download failed: HTTP {e.code} {err}", 58)
@@ -1185,10 +1833,10 @@ def run_cloud(api_json):
 
         sam["last_prompt_id"] = prompt_id
         sam["last_result_kind"] = result_kind
-        sam["last_result_movie"] = dst
+        sam["last_result_movie"] = dst if result_kind == "preview" else ""
+        sam["last_result_frames"] = len(records) if result_kind == "matte" else 0
         sam["last_result_display_name"] = rec.get("display_name", "")
         sam["last_result_blob"] = rec.get("filename", "")
-        sam["next_action"] = "render"
         with open(manifest_path, "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)
 
@@ -1299,6 +1947,9 @@ def run_cloud(api_json):
             )
         except urllib.error.HTTPError as e:
             err = e.read().decode("utf-8", errors="replace")
+            # The workflow is fine, so skip the "open it in ComfyUI" advice: nothing ran.
+            if e.code == 402:
+                fail(f"Comfy Cloud: out of credits or no subscription, nothing ran. Check platform.comfy.org. ({err})", 48)
             workflow_failure_messages("cloud")
             fail(f"submit failed: HTTP {e.code} {err}", 48)
         except Exception as e:
@@ -1308,6 +1959,7 @@ def run_cloud(api_json):
         prompt_id = submit_data.get("prompt_id")
         if not prompt_id:
             fail(f"submit response missing prompt_id: {submit_data}", 49)
+        REMOTE_JOB.update(kind="cloud", prompt_id=prompt_id, url=cloud_url, headers=auth_headers)
 
         log(f"queued prompt_id={prompt_id}")
 
@@ -1325,7 +1977,7 @@ def run_cloud(api_json):
                 )
                 status = status_data.get("status", "")
 
-                if status in ("success", "failed", "cancelled", "non_retryable_error"):
+                if status in ("success", "failed", "error", "cancelled", "non_retryable_error"):
                     log(f"status={status}")
                     break
             except Exception:
@@ -1436,11 +2088,137 @@ def run_cloud(api_json):
 
 # Runner entry point: dispatch to local or cloud backend from API JSON
 # Reads manifest/config from env; calls run_local or run_cloud
+# Local jobs take turns: each one starts and stops its own Comfy on port 8188, so a second one
+# can't run beside the first. Each local runner drops a ticket in <jobs root>/.local_queue/ and
+# waits until it is the oldest live ticket. Tickets of runners that died (or a reboot) don't count.
+# The Flame side reads the same folder for "N ahead" and the queue cap.
+QUEUE_PORT_WAIT_S = 60  # our turn but 8188 still busy this long = an everyday Comfy is on the port
+
+
+def runner_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    # After a reboot an old pid can belong to anything; make sure it's still a BCE runner.
+    cmdline = f"/proc/{pid}/cmdline"
+    if os.path.exists(cmdline):
+        with open(cmdline, "rb") as f:
+            return b"bce_runner" in f.read()
+    return True
+
+
+def live_tickets(queue_dir):
+    tickets = []
+    for name in sorted(os.listdir(queue_dir)):
+        path = os.path.join(queue_dir, name)
+        try:
+            pid = int(load_json(path)["pid"])
+        except Exception:
+            continue  # half-written by another runner right now
+        if runner_alive(pid):
+            tickets.append(path)
+        else:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass  # another waiting runner cleared it first
+    return tickets
+
+
+def join_local_queue(job_dir):
+    queue_dir = os.path.join(os.path.dirname(os.path.dirname(job_dir)), ".local_queue")
+    os.makedirs(queue_dir, exist_ok=True)
+    # Named by time, so a sorted listing is the queue order.
+    ticket = os.path.join(queue_dir, f"{time.time_ns()}_{os.path.basename(job_dir)}.json")
+    with open(ticket, "w", encoding="utf-8") as f:
+        json.dump({"pid": os.getpid(), "job": job_dir}, f)
+    return ticket
+
+
+def wait_local_turn(ticket):
+    queue_dir = os.path.dirname(ticket)
+    ahead_before = None
+    port_busy_since = None
+    while True:
+        if not os.path.exists(ticket):  # Jobs Cache Cleanup took the folder: back in line
+            os.makedirs(queue_dir, exist_ok=True)
+            with open(ticket, "w", encoding="utf-8") as f:
+                json.dump({"pid": os.getpid()}, f)
+
+        tickets = live_tickets(queue_dir)
+        ahead = tickets.index(ticket) if ticket in tickets else 0
+        if ahead:
+            if ahead != ahead_before:
+                log(f"QUEUED: {ahead} local job{'s' if ahead != 1 else ''} ahead")
+                ahead_before = ahead
+            port_busy_since = None
+        elif not port_listening("127.0.0.1", SERVER_PORT):
+            return
+        else:
+            # The job before us may still be shutting its Comfy down; give it a minute.
+            port_busy_since = port_busy_since or time.time()
+            if time.time() - port_busy_since > QUEUE_PORT_WAIT_S:
+                fail("port 8188 is in use by another ComfyUI (not BCE's). Close it, then launch again.", 11)
+        time.sleep(2)
+
+
+# Cancel AI Workflow (BCE main menu) sends the runner SIGTERM. Raising from the handler breaks
+# out of whatever wait is running. A BaseException, so the poll loops' "except Exception: retry"
+# can't swallow it. On the way out, a local Comfy is shut down by run_local's finally.
+class Cancelled(BaseException):
+    pass
+
+
+def on_cancel_signal(signum, frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # one cancel is enough
+    raise Cancelled()
+
+
+# Stop the job where it runs. Local Comfy is already down (it belonged to this job); a LAN Comfy is
+# shared, so only our prompt goes. Cloud and Build bill until told, so a failure here is said loudly.
+def cancel_remote_job():
+    kind = REMOTE_JOB.get("kind")
+    mode = os.environ.get("BCE_BACKEND_MODE", "local").strip().lower()
+    try:
+        if kind == "comfy" and mode == "lan":
+            body = json.dumps({"delete": [REMOTE_JOB["prompt_id"]]}).encode("utf-8")
+            _http_json("POST", SERVER_URL + "/queue", headers={"Content-Type": "application/json"}, data=body, timeout=10)
+            body = json.dumps({"prompt_id": REMOTE_JOB["prompt_id"]}).encode("utf-8")
+            _http_json("POST", SERVER_URL + "/interrupt", headers={"Content-Type": "application/json"}, data=body, timeout=10)
+        elif kind == "cloud":
+            body = json.dumps({"delete": [REMOTE_JOB["prompt_id"]]}).encode("utf-8")
+            _http_json("POST", REMOTE_JOB["url"] + "/api/queue", headers={**REMOTE_JOB["headers"], "Content-Type": "application/json"}, data=body, timeout=30)
+        elif kind == "build":
+            _http_json("POST", REMOTE_JOB["url"], headers=REMOTE_JOB["headers"], timeout=30)
+        else:
+            return ""
+        log(f"cancel sent to {kind} ({mode})")
+        return ""
+    except Exception as e:
+        log(f"cancel request failed: {e}")
+        if kind in ("cloud", "build"):
+            return " The cloud job may still be running: check platform.comfy.org."
+        return f" Comfy on the LAN may still be rendering it: {e}"
+
+
+def save_cancelled_flag():
+    note = cancel_remote_job()
+    log("CANCELLED" + note)
+    if JOB_COMFY_DIR:
+        with open(os.path.join(JOB_COMFY_DIR, "cancelled.flag"), "w", encoding="utf-8") as f:
+            f.write("cancelled by artist." + note + "\n")
+
+
 def main():
+    global JOB_COMFY_DIR
+
     if len(sys.argv) < 2:
         fail("usage: bce_runner.py /path/to/_API.json", 2)
 
     api_json = sys.argv[1]
+    JOB_COMFY_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(api_json))), "comfy")
+    os.makedirs(JOB_COMFY_DIR, exist_ok=True)
     mode = os.environ.get("BCE_BACKEND_MODE", "local").strip().lower()
     configure_server(mode)
 
@@ -1452,19 +2230,47 @@ def main():
     if not os.path.isfile(api_json):
         fail(f"api_json not found: {api_json}", 2)
 
+    job_dir = os.path.dirname(os.path.dirname(api_json))
+    manifest_path = os.path.join(job_dir, "manifest.json")
+    split_keyframe_layer(job_dir, load_json(manifest_path))
+    # Only a warning: a problem in the check itself must never cost the artist the job.
+    try:
+        warn_plate_range(job_dir, comfy_py)
+    except Exception as e:
+        log(f"0-1 range check skipped: {e}")
+
     if mode == "local":
         if not comfy_root:
             fail("BCE_COMFY_ROOT not set", 2)
         if not comfy_py:
             fail("BCE_COMFY_PY not set", 2)
-        run_local(api_json, comfy_py, comfy_root)
+        ticket = join_local_queue(os.path.abspath(job_dir))
+        try:
+            wait_local_turn(ticket)
+            run_local(api_json, comfy_py, comfy_root)
+        finally:
+            if os.path.exists(ticket):
+                os.remove(ticket)
     elif mode == "lan":
         run_local(api_json, comfy_py, comfy_root)
     elif mode == "cloud":
-        run_cloud(api_json)
+        # Whole-clip (LTX) jobs go to our own Build deployment; still images to stock Comfy Cloud.
+        if load_json(manifest_path).get("clip"):
+            run_build(api_json)
+        else:
+            run_cloud(api_json)
     else:
         fail(f"unknown backend mode: {mode}", 22)
 
 
 if __name__ == "__main__":
-    main()
+    # fail(), Comfy errors and plain Python crashes all come through here, so none go unreported.
+    signal.signal(signal.SIGTERM, on_cancel_signal)
+    try:
+        main()
+    except Cancelled:
+        save_cancelled_flag()
+    except BaseException as e:
+        if not (isinstance(e, SystemExit) and not e.code):
+            save_failed_flag(e)
+        raise

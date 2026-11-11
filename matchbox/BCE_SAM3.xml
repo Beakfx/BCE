@@ -1,0 +1,77 @@
+<ShaderNodePreset LimitInputsToTexture="True" SupportsAdaptiveDegradation="False"
+
+Description="subject prompt"
+
+SoftwareVersion="2016.0.0" ShaderType="Matchbox" TimelineUseBack="False" MatteProvider="False"
+SupportsTimeline="False" SupportsTransition="False" SupportsAction="False"
+
+Name="BCE SAM3">
+
+  <Shader Index="1" OutputBitDepth="Output">
+    <Uniform Index="0" InputType="Front" Name="input1"
+             DisplayName="Front" Tooltip="Shot to mask."
+             Type="sampler2D"
+             GL_TEXTURE_MIN_FILTER="GL_LINEAR"
+             GL_TEXTURE_MAG_FILTER="GL_LINEAR"
+             GL_TEXTURE_WRAP_S="GL_REPEAT"
+             GL_TEXTURE_WRAP_T="GL_REPEAT"
+             Mipmaps="False" NoInput="Error" >
+    </Uniform>
+
+    <!-- Prompt is the Note. "man, gun" = every match; "people id=13,72" = only ids 13 and 72.
+         Loop: Preview on, launch, read the ids off the movie, add id=... to the Note, Preview off, launch.
+         Left at "subject prompt", SAM gets an empty prompt (shows what it finds on its own).
+
+         Bools save BY POSITION in layout order (page, col, row), not by name:
+           0 = Preview Ids (col 1), 1 = Frame Range Active (col 3).
+         bce_SAM.py reads them in that order: move one and you must update it. -->
+    <Uniform DisplayName="Preview Ids" ChannelName="Preview"
+             Type="bool" Default="False"
+             Name="preview" Row="0" Col="1" Page="0"
+             Tooltip="On: render a movie with every object numbered by id. Off: render the matte (all ids, or the id= list in the Note).">
+    </Uniform>
+
+    <!-- Frame range, laid out like the Mux node's FX Range (same as the LTX nodes).
+         Start/End are named channels, greyed out while Active is off. -->
+    <Uniform DisplayName="Active" ChannelName="Range Active"
+             Type="bool" Default="False"
+             Name="range_active" Row="0" Col="3" Page="0"
+             Tooltip="Off: use the Batch range. On: send only Start to End. Keep the same Start between Preview and matte.">
+    </Uniform>
+    <Uniform DisplayName="Start" ChannelName="Range Start"
+             Type="int" Default="1" Min="0" Max="999999"
+             Inc="1" ResDependent="None"
+             Name="range_start" Row="1" Col="3" Page="0"
+             UIConditionSource="range_active" UIConditionValue="True" UIConditionType="Disable"
+             Tooltip="First frame to send (Batch frame number). Ids are counted from here.">
+    </Uniform>
+    <Uniform DisplayName="End" ChannelName="Range End"
+             Type="int" Default="1" Min="0" Max="999999"
+             Inc="1" ResDependent="None"
+             Name="range_end" Row="2" Col="3" Page="0"
+             UIConditionSource="range_active" UIConditionValue="True" UIConditionType="Disable"
+             Tooltip="Last frame to send (Batch frame number).">
+    </Uniform>
+
+    <Uniform DisplayName="Threshold " ChannelName="Threshold"
+             Type="float" Default="0.5" Min="0" Max="1.0"
+             Inc="0.05" ResDependent="None"
+             Name="threshold" Row="0" Col="4" Page="0"
+             Tooltip="Detection threshold. Higher = fewer, surer objects (skips tiny far-off ones). Lower finds more.">
+    </Uniform>
+    <Uniform DisplayName="Max Objects : " ChannelName="max_objects"
+             Type="int" Default="0" Min="0" Max="64" Inc="1" ResDependent="None"
+             Name="max_obj" Row="1" Col="4" Page="0"
+             Tooltip="Most objects SAM tracks at once. 0 = no limit (SAM3's own cap). Lower is faster; once full, SAM stops finding new objects.">
+    </Uniform>
+  </Shader>
+
+  <Page Page="0" Name="Settings" >
+    <Col Name="Mode" Col="1" Page="0">
+    </Col>
+    <Col Name="Frame Range" Col="3" Page="0">
+    </Col>
+    <Col Name="Detection" Col="4" Page="0">
+    </Col>
+  </Page>
+</ShaderNodePreset>

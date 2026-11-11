@@ -325,7 +325,7 @@
             "format": "video/h264-mp4",
             "frame_rate": 24,
             "workflow": "bce_sam3_00004.png",
-            "fullpath": "/mnt/DATA/temp/genAI/ComfyUI/output/bce_sam3_00004.mp4"
+            "fullpath": "/path/to/ComfyUI/output/bce_sam3_00004.mp4"
           }
         }
       },
