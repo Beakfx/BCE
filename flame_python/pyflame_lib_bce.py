@@ -5,6 +5,10 @@ Written by: Michael Vaglienty
 Creation Date: 10.31.20
 Update Date: 01.05.25
 
+BCE patch (2026-11-28, Beakfx/BCE issue #1): on PySide6, QScreen has geometry(), not
+screenGeometry(), and QDesktopWidget is gone. Seven call sites branch on using_pyside6.
+Upstream 4.3.1 has the same calls; re-apply if this file is ever replaced.
+
 This file contains a library various custom UI widgets that can be used to build QT windows similar to the look of Flame along with some other useful functions.
 
 This file should be placed in same folder as main script.
@@ -2799,7 +2803,7 @@ class _PyFlameFunctions():
 
         # Get current screen resolution
         main_window_res = pyflamewin.main_window()
-        screen_resolution = main_window_res.screenGeometry()
+        screen_resolution = (main_window_res.geometry() if using_pyside6 else main_window_res.screenGeometry())
 
         # Check if high DPI scaling is enabled. If so, double the screen height.
         if hasattr(QtCore.Qt, 'AA_EnableHighDpiScaling'):
@@ -10298,7 +10302,7 @@ class PyFlameMessageWindow(QtWidgets.QDialog):
 
         # Get current screen resolution
         main_window_res = pyflamewin.main_window()
-        resolution = main_window_res.screenGeometry()
+        resolution = (main_window_res.geometry() if using_pyside6 else main_window_res.screenGeometry())
 
         # Center window on screen
         self.move((resolution.width() / 2) - (self.frameSize().width() / 2),
@@ -10595,7 +10599,7 @@ class PyFlamePasswordWindow(QtWidgets.QDialog):
 
         # Get current screen resolution
         main_window_res = pyflamewin.main_window()
-        resolution = main_window_res.screenGeometry()
+        resolution = (main_window_res.geometry() if using_pyside6 else main_window_res.screenGeometry())
 
         # Center window on screen
         self.move((resolution.width() / 2) - (self.frameSize().width() / 2),
@@ -10965,7 +10969,7 @@ class PyFlameProgressWindow(QtWidgets.QDialog):
 
         # Get current screen resolution
         main_window_res = pyflamewin.main_window()
-        resolution = main_window_res.screenGeometry()
+        resolution = (main_window_res.geometry() if using_pyside6 else main_window_res.screenGeometry())
 
         # Center window on screen
         self.move((resolution.width() / 2) - (self.frameSize().width() / 2),
@@ -11158,7 +11162,7 @@ class PyFlameProgressWindow(QtWidgets.QDialog):
         parent = self.parent()
         if parent:
             # Center the window on the screen
-            screen_geometry =  QtWidgets.QDesktopWidget().screenGeometry()
+            screen_geometry = QtGui.QGuiApplication.primaryScreen().geometry() if using_pyside6 else QtWidgets.QDesktopWidget().screenGeometry()
             x = (screen_geometry.width() - self.width()) / 2
             y = (screen_geometry.height() - self.height()) / 2
             x = x/2
@@ -11399,7 +11403,7 @@ class PyFlameDialogWindow(QtWidgets.QDialog):
 
         # Get current screen resolution
         main_window_res = pyflamewin.main_window()
-        resolution = main_window_res.screenGeometry()
+        resolution = (main_window_res.geometry() if using_pyside6 else main_window_res.screenGeometry())
 
         # Center window on screen
         self.move((resolution.width() / 2) - (self.frameSize().width() / 2),
@@ -11732,7 +11736,7 @@ class PyFlameWindow(QtWidgets.QWidget):
 
         # Get current screen resolution
         main_window_res = pyflamewin.main_window()
-        resolution = main_window_res.screenGeometry()
+        resolution = (main_window_res.geometry() if using_pyside6 else main_window_res.screenGeometry())
 
         # Center window on screen
         self.move((resolution.width() / 2) - (self.frameSize().width() / 2),
