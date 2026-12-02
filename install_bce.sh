@@ -106,10 +106,9 @@ install_comfy_cli() {
         log "WARNING: no Python 3.10 or later found. Cloud tools not installed."
         return
     fi
-    log "Installing cloud tools with $py ..."
+    log "Downloading comfy-cli $COMFY_CLI_VERSION (about 315 MB, a minute or two; no progress shown) ..."
     if "$py" -m venv --clear "$COMFY_CLI" && "$COMFY_CLI/bin/python" -m pip install -q --disable-pip-version-check "comfy-cli==$COMFY_CLI_VERSION"; then
         log "Cloud tools installed to: $COMFY_CLI"
-        log "To make your Build: bash cloud_build/make_build.sh (see docs/cloud_build.md)"
     else
         log "WARNING: cloud tools did not install. The rest of BCE did; re-run this installer to try again."
     fi
@@ -136,3 +135,11 @@ log "User files installed to: $USER_ROOT"
 log "In Flame, open BCE > Setup and Config."
 log "Set Work Root to: $USER_ROOT/bce_jobs"
 log "Set Templates Dir to: $USER_ROOT/templates"
+
+# The Build is the step people miss: say it last, so it's the last thing on screen.
+if [ -x "$COMFY_CLI/bin/comfy" ]; then
+    echo
+    log "Local files installed. Next, for cloud: build BCE's image on comfy.org and deploy it:"
+    echo "    bash \"$REPO_ROOT/cloud_build/make_build.sh\""
+    log "It asks before the deploy, the one step that bills. Guide: docs/cloud_build.md"
+fi
