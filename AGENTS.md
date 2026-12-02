@@ -51,6 +51,8 @@ Where things live after install:
 ~/bce/docs/                           docs; docs/usage/<shader>.md is the node's Usage window
 ~/bce/sounds/                         done / fail sounds
 ~/bce/bce_jobs/<category>/<job_id>/   job folders (safe to delete; imports are cached)
+~/bce/comfy_cli/                      cloud tools (comfy-cli), only if picked at install
+~/bce/comfy_build/<name>/             make_build.sh's Build spec and last push answer
 ```
 
 What to ask for when debugging:

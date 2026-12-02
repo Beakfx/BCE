@@ -1,4 +1,4 @@
-# Cloud for the LTX nodes: make your own Comfy Build
+# Your own Comfy Build: the cloud for nodes stock Comfy Cloud can't run
 
 The LTX nodes (Alpha Gen, Clean Plate, Clean Masked) don't run on stock
 Comfy Cloud. On the cloud backend they run on a **Comfy Build**: your own
@@ -10,9 +10,9 @@ You only need this for the LTX nodes on cloud. Local and LAN don't need it,
 and Outpaint, Inpaint and SAM3 run on stock Comfy Cloud without it.
 
 > [!NOTE]
-> **Beta.** Beak's Build was made from this exact spec and passed all three LTX
-> nodes. A Build made from scratch on someone else's account hasn't been
-> tried yet. If a step below breaks, send Beak the command and its output.
+> **Beta.** Beak's Build has these same nodes and models, and passed all three
+> LTX nodes. Making one from scratch with the script below, or on someone else's
+> account, hasn't been tried yet. If a step breaks, send Beak what it printed.
 
 ---
 
@@ -36,7 +36,7 @@ Check [comfy.org/pricing](https://comfy.org/pricing): these are from 2026-10.
   stopped*. BCE's models are about 73 GB, so about $15/month. Only deleting the
   deployment ends it.
 - Builds and releases themselves are free. Your plan caps how many you can have
-  (Standard: 5 Builds, 2 deployments, 5 releases per Build).
+  (Standard: 5 Builds, 2 deployments, 5 releases).
 
 > [!WARNING]
 > **Always `--min 0`.** `--min 1` keeps a GPU running and billing around the
@@ -46,155 +46,110 @@ Check [comfy.org/pricing](https://comfy.org/pricing): these are from 2026-10.
 
 ## What you need
 
-- A Comfy account on a plan that includes Builds, and its API key (the same key
-  BCE Setup already uses for Comfy Cloud: one account and one key pay for both).
-- **comfy-cli** on any Linux or Mac machine with Python 3.10 or later.
-- **The LTX model files on that machine** (list in
-  [comfy_install.md](comfy_install.md#8-the-ltx-nodes)). `push` checks every file
-  locally, then the builder fetches the public ones straight from Hugging Face,
-  so your line only uploads BCE's small files. If you already run the LTX
-  nodes locally, you have them; symlinks are fine.
-- About an hour the first time, most of it waiting.
+- A Comfy account on a paid plan (Standard or up) and its API key, saved in
+  **BCE → Setup and Config → API Key**. It's the same key BCE uses for Comfy
+  Cloud: one account and one key pay for both.
+- BCE installed, with the **cloud tools** (next step).
+- The BCE folder you installed from.
+
+You don't need the LTX models on your machine, or ComfyUI. Comfy's builder
+fetches the 73 GB itself; about 34 KB goes up your line.
 
 ---
 
-## 1. Install comfy-cli and sign in
+## 1. Install the cloud tools
+
+Run the BCE installer again if you said no the first time:
 
 ```bash
-python3 -m venv ~/.venvs/comfy-cli
-source ~/.venvs/comfy-cli/bin/activate
-pip install comfy-cli
-comfy cloud login
+bash install_bce.sh
 ```
 
-Every command below runs in that venv (`source ~/.venvs/comfy-cli/bin/activate`
-in a new shell).
+Press Enter (or **y**) at "Install them? Y/n". It puts comfy-cli, Comfy's command-line tool,
+in `~/bce/comfy_cli` (about 315 MB), using the Python that comes with Flame.
+Nothing is added to Flame's Python or your system's. Launching BCE jobs doesn't
+use it: only making or updating a Build does.
 
-## 2. Lay out a Build folder
+## 2. Make the Build
 
-The builder scans a ComfyUI-shaped folder. It doesn't need to be a working
-ComfyUI, just the spec, the two node packs and the models:
+From the BCE folder:
 
 ```bash
-BCE=/path/to/BCE                  # this repo
-B=~/bce_build/ComfyUI
-mkdir -p $B/custom_nodes $B/models/{clip,diffusion_models,embeddings,loras,vae}
-
-cp $BCE/cloud_build/comfy-build.yaml $B/
-
-# Node packs must be real folders: the builder skips symlinked packs.
-cp -r $BCE/comfy_nodes/ComfyUI-BCE $B/custom_nodes/
-git clone https://github.com/Lightricks/ComfyUI-LTXVideo $B/custom_nodes/ComfyUI-LTXVideo
-git -C $B/custom_nodes/ComfyUI-LTXVideo checkout 220e1d45aa0469f518e982102fca4dca92a61862
-
-# Models can be symlinks to wherever yours live.
-M=/path/to/ComfyUI/models
-cp $BCE/comfy_nodes/models/embeddings/ltx25_gemma12b_empty_prompt.safetensors $B/models/embeddings/
-ln -s $M/clip/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors           $B/models/clip/
-ln -s $M/diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors $B/models/diffusion_models/
-ln -s $M/loras/ltx-2.5-22b-ic-lora-alpha-gen-0.9.safetensors          $B/models/loras/
-ln -s $M/loras/ltx-2.5-22b-ic-lora-clean-plate-1.0.safetensors        $B/models/loras/
-ln -s $M/loras/ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors     $B/models/loras/
-ln -s $M/vae/ltx-2.5-video-vae-conv-bf16.safetensors                  $B/models/vae/
-ln -s $M/vae/ltx-2.5-audio-vae-bf16.safetensors                       $B/models/vae/
+bash cloud_build/make_build.sh
 ```
 
-## 3. Check it, then push it
+It does four things:
+
+1. **Push**: sends the recipe to your Comfy account. Free, seconds. If Comfy says
+   it can't download a model, the script stops here.
+2. **Release**: Comfy freezes the recipe and builds it. Free, 5 to 15 minutes.
+3. **Deploy**: asks first, because **this is where billing starts**. Copies the
+   models next to an H100: 5 to 15 minutes, sometimes longer when Comfy is busy.
+   Always `--min 0`.
+4. **Stop**: offers to stop the deployment. Say yes: BCE starts it again when you
+   launch a job.
+
+Then it prints your deployment's URL.
+
+Your copy of the recipe is `~/bce/comfy_build/bce/comfy-build.yaml`. Keep it: it
+holds your Build's id, and updates need it.
+
+If the deploy step fails (no GPU free, say), don't start over. This retries just
+the deploy:
 
 ```bash
-cd ~/bce_build
-comfy build validate ComfyUI
-comfy build push ComfyUI --dry-run      # offline: shows what would upload
-comfy build push ComfyUI
+bash cloud_build/make_build.sh deploy
 ```
-
-`--dry-run` hashes every model file: minutes on 73 GB. Don't run it on a
-Flame workstation while it's playing heavy media off the same drive.
-
-The dry run should show only small uploads (the BCE node pack and the 25 KB
-empty-prompt file). If it wants to upload a multi-GB model, its sha256 doesn't
-match the spec: you have a different file under the same name.
-
-The first push creates the Build on your account and writes its id into
-`comfy-build.yaml`. Keep that file: it's your Build now.
-
-## 4. Cut a release
-
-```bash
-comfy build release create ComfyUI --target linux/nvidia --watch
-```
-
-A few minutes. Note the `releaseId` it prints.
-
-## 5. Deploy it
-
-```bash
-comfy deploy refs compute               # which GPUs are free where, right now
-comfy deploy up ComfyUI --create --name bce-h100 --release <releaseId> \
-    --gpu h100-sxm --region anywhere --min 0 --max 1
-```
-
-The first start stages the models onto the GPU host: 5 to 15 minutes. After
-that, a cold job starts in about a minute.
 
 Beak uses H100 SXM. RTX PRO 6000 is cheaper per hour but had long cold starts
 and no free GPUs often enough to give up on (2026-10).
 
-## 6. Point BCE at it
+## 3. Point BCE at it
 
-Copy the deployment URL from the `up` output or from the Deploy page at
-[platform.comfy.org](https://platform.comfy.org). In Flame, **BCE → Setup and
-Config**:
+In Flame, **BCE → Setup and Config**:
 
-- **Build Deployment** → paste it. The full `https://dep-....run.comfy.app` URL
-  or just the `dep-...` id both work.
-- **API Key** → the same key as for Comfy Cloud.
+- **Build Deployment** → paste the URL. The full `https://dep-....run.comfy.app`
+  URL or just the `dep-...` id both work.
 - **Backend Mode** → `cloud`.
 
 Two deployments, comma-separated, gives BCE a fallback: if the first has no
 free GPU for 5 minutes, BCE stops it and tries the next.
 
-## 7. Day to day
+## 4. Day to day
 
 - **Launch a job and BCE starts the deployment itself** if it's stopped. It
   doesn't stop it afterwards: with `--min 0` the worker shuts off on its own a
   few minutes after the last job, and then only storage bills.
 - **Watch it** on the Deploy page at platform.comfy.org: status, workers, 7-day
   spend.
-- **Stop it** when you're done for the day:
-  ```bash
-  comfy deploy stop ComfyUI --deployment bce-h100
-  comfy deploy status ComfyUI --deployment bce-h100
-  ```
-  `unhealthy` bills like `ready`. If you see `stop_failed`, run stop again.
+- **Stop it** there too when you're done for the day, and check the status says
+  Stopped. `unhealthy` bills like `ready`. If it says `stop_failed`, stop it again.
+- **Delete it** to end the storage charge. Making it again is
+  `make_build.sh deploy`, but it gets a new URL.
 
 ## Updating the Build
 
-When a BCE release changes `comfy_nodes/ComfyUI-BCE` or `cloud_build/comfy-build.yaml`:
+When a BCE release changes `comfy_nodes/ComfyUI-BCE` or `cloud_build/comfy-build.yaml`,
+run the same script from the new BCE folder:
 
 ```bash
-cp -r /path/to/BCE/comfy_nodes/ComfyUI-BCE ~/bce_build/ComfyUI/custom_nodes/
-cd ~/bce_build
-comfy build push ComfyUI
-comfy build release create ComfyUI --target linux/nvidia --watch
-comfy deploy up ComfyUI --deployment bce-h100 --release <new releaseId> --min 0 --max 1
+bash cloud_build/make_build.sh
 ```
 
 Same deployment, same URL, nothing to change in BCE Setup. If you hit the
-release limit, delete an old release first.
+release limit, delete an old release at platform.comfy.org first.
 
 ---
 
 ## Gotchas
 
-- **Don't run `comfy build update`.** It pins every pip package in your local
-  Python, and the release then fails on the builder ("dependencies could not be
-  installed"). If you need to add a model, add its entry to `comfy-build.yaml`
-  by hand (filename, localPath, sha256, sizeBytes, sourceUri) and keep the
-  empty `pipDependencies` block.
-- **Gated Hugging Face weights** (the Lightricks LoRAs) are fine: the spec names
-  them by `sourceUri` and the builder fetches them. A plain `curl` of the same
-  URL gets 401; that's expected.
+- **Adding your own model:** edit `cloud_build/comfy-build.yaml` by hand
+  (filename, sha256, sizeBytes, sourceUri, type) and run the script again. Don't
+  run `comfy build update`: it pins every pip package in your local Python, and
+  the release then fails ("dependencies could not be installed").
+- **The three Lightricks LoRAs are gated on Hugging Face.** They worked on Beak's
+  account with nothing uploaded, but nobody else has tried. If the script stops
+  after the push with a builder warning about one, send Beak that line.
 - **Big shots:** a single upload is capped around 100 MB, so BCE splits the
   frames into chunks, up to 128 (about 12 GB). Upload speed is your line's:
   on a slow connection, transfer is most of the job time.

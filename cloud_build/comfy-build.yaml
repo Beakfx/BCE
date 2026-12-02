@@ -6,17 +6,13 @@ definition:
   baseComfyVersion: v0.38.1
   models:
     - filename: gemma4-12b-with-proj-ltx-2.5-bf16.safetensors
-      localPath: clip/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors
       sha256: ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1
       sizeBytes: 26263858182
-      source: local
       sourceUri: https://huggingface.co/unsloth/LTX-2.5-GGUF/resolve/main/text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors
       type: clip
     - filename: ltx-2.5-22b-distilled-transformer-bf16.safetensors
-      localPath: diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors
       sha256: 31eb3cad89b9e54e99dd3baf286f70825ac4f6c660a70d9184d895be76d7bff4
       sizeBytes: 42018190584
-      source: local
       sourceUri: https://huggingface.co/unsloth/LTX-2.5-GGUF/resolve/main/diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors
       type: diffusion_models
     - filename: ltx25_gemma12b_empty_prompt.safetensors
@@ -26,38 +22,28 @@ definition:
       source: local
       type: embeddings
     - filename: ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors
-      localPath: loras/ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors
       sha256: 73dd0841c0d4f0eb26fb1f017781b841b2752021944ac5ecefe57917f6dae6b5
       sizeBytes: 1308778338
-      source: local
       sourceUri: https://huggingface.co/Lightricks/LTX-2.3-22b-IC-LoRA-In-Outpainting/resolve/main/ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors
       type: loras
     - filename: ltx-2.5-22b-ic-lora-alpha-gen-0.9.safetensors
-      localPath: loras/ltx-2.5-22b-ic-lora-alpha-gen-0.9.safetensors
       sha256: d9e143f979e0756f0c83d772e6a8890f4c6b933db1f7d93fc06e25c179f3fd36
       sizeBytes: 1308787472
-      source: local
       sourceUri: https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen/resolve/main/ltx-2.5-22b-ic-lora-alpha-gen-0.9.safetensors
       type: loras
     - filename: ltx-2.5-22b-ic-lora-clean-plate-1.0.safetensors
-      localPath: loras/ltx-2.5-22b-ic-lora-clean-plate-1.0.safetensors
       sha256: 27f4f7ba552d3bf7273dd817291123a5934f17e7698ca9cd8945b079a5358393
       sizeBytes: 327318439
-      source: local
       sourceUri: https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Clean-Plate/resolve/main/ltx-2.5-22b-ic-lora-clean-plate-1.0.safetensors
       type: loras
     - filename: ltx-2.5-audio-vae-bf16.safetensors
-      localPath: vae/ltx-2.5-audio-vae-bf16.safetensors
       sha256: c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5
       sizeBytes: 364866540
-      source: local
       sourceUri: https://huggingface.co/unsloth/LTX-2.5-GGUF/resolve/main/vae/ltx-2.5-audio-vae-bf16.safetensors
       type: vae
     - filename: ltx-2.5-video-vae-conv-bf16.safetensors
-      localPath: vae/ltx-2.5-video-vae-conv-bf16.safetensors
       sha256: 685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d
       sizeBytes: 1452269922
-      source: local
       sourceUri: https://huggingface.co/unsloth/LTX-2.5-GGUF/resolve/main/vae/ltx-2.5-video-vae-conv-bf16.safetensors
       type: vae
   customNodes:
@@ -69,7 +55,6 @@ definition:
       repository: null
       source: local
     - gitRef: 220e1d45aa0469f518e982102fca4dca92a61862
-      localPath: ComfyUI-LTXVideo
       name: ComfyUI-LTXVideo
       repository: https://github.com/Lightricks/ComfyUI-LTXVideo
       source: git

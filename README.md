@@ -96,7 +96,7 @@ Download the ZIP (or `git clone`), unzip, run the installer:
 bash install_bce.sh
 ```
 
-Beta testers: v1.1 is on the `beta` branch (`git clone -b beta https://github.com/Beakfx/BCE.git`).
+Beta testers: v1.1 is on the `beta` branch (`git clone -b beta https://github.com/Beakfx/BCE.git BCE-v1.1-beta`).
 
 Then **BCE → Setup and Config** in Flame.
 

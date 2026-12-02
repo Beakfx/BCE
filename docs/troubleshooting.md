@@ -84,7 +84,7 @@ For backend-side detail (Comfy itself), check the job's runner log:
 **Fix:**
 - Confirm `/opt/Autodesk/shared/python/BCE/` exists and contains files
   starting with `bce_` (e.g. `bce_outpaint.py`).
-- If it doesn't, re-run `./install_bce.sh`.
+- If it doesn't, re-run `bash install_bce.sh`.
 - Restart Flame after install.
 
 ---

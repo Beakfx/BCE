@@ -1,7 +1,7 @@
 #-------------------------------------
 # BCE - Shared Library
 #
-# BCE VERSION 1.1.0-beta1
+# BCE VERSION 1.1.0-beta2
 #
 #-------------------------------------
 
@@ -37,7 +37,7 @@ import pyflame_lib_bce as ui
 # ------------------------------------------------
 
 SCRIPT_NAME = "BCE"
-SCRIPT_VERSION = "1.1.0-beta1"
+SCRIPT_VERSION = "1.1.0-beta2"
 
 # ------------------------------------------------
 # BCE install paths

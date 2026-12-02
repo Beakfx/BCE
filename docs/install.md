@@ -18,7 +18,7 @@ takes to download models.
   - **Local backend** — a workstation with an NVIDIA GPU and ComfyUI installed
   - **LAN backend** — a render node on your network with ComfyUI installed, plus a shared filesystem
   - **Cloud backend** — a Comfy Cloud account ([platform.comfy.org](https://platform.comfy.org)) and API key. *Recommended default for Mac users — see [section 2](#2-mac-quick-path-cloud) for the short path.*
-    The LTX nodes (Alpha Gen, Clean Plate, Clean Masked) on cloud also need your own Comfy Build: see [section 5d](#5d-cloud-two-services-one-account).
+    Nodes that stock Comfy Cloud can't run (the LTX nodes today: Alpha Gen, Clean Plate, Clean Masked) need your own Comfy Build on cloud: see [section 5d](#5d-cloud-two-services-one-account).
 - **SAM3** — requires `ffmpeg` on the Flame workstation, on every backend. See [Getting ffmpeg](#getting-ffmpeg) below. Outpaint, Inpaint, Alpha, Clean Plate and Clean Masked don't need it.
 
 You can use more than one backend. Switching is a toggle in BCE Setup.
@@ -111,7 +111,11 @@ git clone https://github.com/Beakfx/BCE.git
 ```
 
 **Beta testers:** v1.1 is on the `beta` branch. Pick `beta` in GitHub's branch
-menu before Download ZIP, or `git clone -b beta https://github.com/Beakfx/BCE.git`.
+menu before Download ZIP, or:
+
+```bash
+git clone -b beta https://github.com/Beakfx/BCE.git BCE-v1.1-beta
+```
 
 From that folder, run the installer:
 
@@ -125,6 +129,14 @@ The installer will prompt for `sudo` (Flame's shared python folder is
 owned by root). It copies code to `/opt/Autodesk/shared/python/BCE/`
 and user files (docs, templates, sounds) to `~/bce/`. The Matchbox shaders that drive the BCE
 Batch nodes land in `~/bce/matchbox/` — you'll load them in section 7.
+
+The installer's last question, about **cloud tools** (`Install them? Y/n`), sets up comfy-cli,
+which makes and deploys your own Comfy Build: BCE's cloud for every node that
+stock Comfy Cloud can't run (see [5d](#5d-cloud-two-services-one-account)).
+Today that's the LTX nodes, Alpha Gen among them; new nodes will most likely
+run there too. If you'll render on cloud, press Enter (yes), then follow
+[cloud_build.md](cloud_build.md). Local or LAN only? Answer n; re-run the
+installer any time to add them.
 
 When the installer finishes, restart Flame.
 

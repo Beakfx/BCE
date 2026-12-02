@@ -87,6 +87,49 @@ rsync -a resources/sounds/ "$USER_ROOT/sounds/"
 log "Installing templates..."
 rsync -a templates/ "$USER_ROOT/templates/"
 
+# === Cloud tools: make and deploy your own Comfy Build (nodes stock Comfy Cloud can't run) ===
+# comfy-cli gets its own folder, made with a Flame Python (no system Python needed, and
+# nothing is added to Flame's). BCE's launches never use it. Delete the folder to remove it.
+# Pinned so docs/cloud_build.md keeps matching it.
+COMFY_CLI_VERSION="1.29.0"
+COMFY_CLI="$USER_ROOT/comfy_cli"
+
+install_comfy_cli() {
+    local py="" p
+    for p in $(ls -d /opt/Autodesk/python/*/bin/python3 2>/dev/null | sort -Vr) python3.13 python3.12 python3.11 python3.10; do
+        if "$p" -c 'import sys, venv, ensurepip; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+            py="$p"
+            break
+        fi
+    done
+    if [ -z "$py" ]; then
+        log "WARNING: no Python 3.10 or later found. Cloud tools not installed."
+        return
+    fi
+    log "Installing cloud tools with $py ..."
+    if "$py" -m venv --clear "$COMFY_CLI" && "$COMFY_CLI/bin/python" -m pip install -q --disable-pip-version-check "comfy-cli==$COMFY_CLI_VERSION"; then
+        log "Cloud tools installed to: $COMFY_CLI"
+        log "To make your Build: bash cloud_build/make_build.sh (see docs/cloud_build.md)"
+    else
+        log "WARNING: cloud tools did not install. The rest of BCE did; re-run this installer to try again."
+    fi
+}
+
+if [ "$("$COMFY_CLI/bin/python" -c 'from importlib.metadata import version; print(version("comfy-cli"))' 2>/dev/null)" = "$COMFY_CLI_VERSION" ]; then
+    log "Cloud tools found: $COMFY_CLI"
+elif [ -t 0 ]; then
+    echo
+    echo "  Cloud tools (comfy-cli, about 315 MB in $COMFY_CLI)."
+    echo "  They make and deploy your own Comfy Build: the cloud for nodes stock Comfy Cloud"
+    echo "  can't run (the LTX nodes today, Alpha Gen among them; more to come)."
+    echo "  Rendering on cloud? Press Enter. Local or LAN only? n."
+    read -r -p "[BCE] Install them? Y/n " answer
+    case "$answer" in
+        n|N) log "Skipped cloud tools. Re-run this installer if you want them later." ;;
+        *)   install_comfy_cli ;;
+    esac
+fi
+
 log "Install complete."
 log "Flame hooks installed to: $FLAME_DEST"
 log "User files installed to: $USER_ROOT"

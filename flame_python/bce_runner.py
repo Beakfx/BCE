@@ -1110,7 +1110,7 @@ def run_local(api_json, comfy_py, comfy_root):
                 if not os.path.isfile(os.path.join(out_dir, f"{base_prefix}.{i:04d}.{out_ext}"))
             ]
             if missing:
-                fail(f"expected Radiance output missing: {len(missing)} of {frames} frames, first {missing[0]:04d}", 33)
+                fail(f"expected Save Frames output missing: {len(missing)} of {frames} frames, first {missing[0]:04d}", 33)
 
             # 8n+1 padding frames never import; remove them so the folder matches the .clip.
             for i in range(frames + 1, frames_sent + 1):
@@ -1118,7 +1118,7 @@ def run_local(api_json, comfy_py, comfy_root):
                 if os.path.isfile(pad):
                     os.remove(pad)
 
-            # Radiance makes an empty <prefix>_<timestamp>/ folder for multi-frame writes with an absolute prefix.
+            # Old user templates with a Radiance Write leave an empty <prefix>_<timestamp>/ folder; tidy it.
             for name in os.listdir(out_dir):
                 path = os.path.join(out_dir, name)
                 if name.startswith(f"{base_prefix}_") and os.path.isdir(path) and not os.listdir(path):
@@ -1404,9 +1404,11 @@ def build_upload(base, headers, name, data):
 
 # A stopped deployment takes no jobs: start it and wait until it is ready.
 # It scales to zero workers when idle (--min 0), so leaving it ready costs no GPU time.
-# Returns False when no GPU of its class turns up in time; that deployment is stopped
-# again so it can't grab a card later and bill while the job runs somewhere else.
-def build_ensure_running(deployment, api_key):
+# Returns False when it sits in Comfy's start queue or waits for a GPU too long and another
+# deployment is next in the list; that deployment is stopped again so it can't grab a card
+# later and bill while the job runs somewhere else. The last one in the list keeps waiting
+# (up to DEPLOY_START_TIMEOUT_S): giving up there would only fail the job sooner.
+def build_ensure_running(deployment, api_key, has_next):
     # The control plane takes an account key as X-API-Key; a sign-in token as Bearer.
     if api_key.startswith("comfyui-"):
         headers = {"X-API-Key": api_key}
@@ -1431,16 +1433,19 @@ def build_ensure_running(deployment, api_key):
         if (time.time() - t0) > DEPLOY_START_TIMEOUT_S:
             fail(f"{deployment} still {status} after {DEPLOY_START_TIMEOUT_S // 60} min", 24)
 
-        # Staging models on a first start is real work; only time spent waiting for a GPU counts.
+        # Staging models on a first start is real work; only time spent waiting counts: in Comfy's
+        # start queue ("queued", 8 min on 2026-11-12) or for a GPU.
         step = (record.get("progress") or {}).get("step")
-        if step == "waiting_for_worker":
+        if status == "queued" or step == "waiting_for_worker":
             gpu_wait_since = gpu_wait_since or time.time()
-            if (time.time() - gpu_wait_since) > GPU_WAIT_S:
+            if has_next and (time.time() - gpu_wait_since) > GPU_WAIT_S:
                 gpu = (record.get("computeConfig") or {}).get("gpuClass")
                 region = (record.get("computeConfig") or {}).get("region")
-                log(f"{deployment}: no {gpu} free in region {region} after {GPU_WAIT_S // 60} min; stopping it")
+                log(f"{deployment}: still {status} {step or ''} after {GPU_WAIT_S // 60} min ({gpu}, {region}); stopping it, trying the next one")
                 _http_json("POST", f"{url}/stop", headers=headers, data=b"", timeout=60)
                 return False
+        else:
+            gpu_wait_since = None
 
         if (time.time() - last_log) >= 30:
             log(f"{deployment}: {status} {step or ''} ({int(time.time() - t0)}s)")
@@ -1525,11 +1530,9 @@ def run_build(api_json):
     if len(source_frames) < frames_sent:
         fail(f"only {len(source_frames)} of {frames_sent} source frames in {src_dir}", 41)
 
-    for deployment in deployments:
-        if build_ensure_running(deployment, api_key):
+    for i, deployment in enumerate(deployments):
+        if build_ensure_running(deployment, api_key, has_next=i < len(deployments) - 1):
             break
-    else:
-        fail("no Build deployment got a GPU; try again later or add another GPU class/region", 25)
     base = f"https://{deployment}.run.comfy.app"
     log(f"BUILD={base}")
 
