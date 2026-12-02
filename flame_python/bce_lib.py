@@ -1,7 +1,7 @@
 #-------------------------------------
 # BCE - Shared Library
 #
-# BCE VERSION 1.1.0-beta2
+# BCE VERSION 1.1.0-beta3
 #
 #-------------------------------------
 
@@ -37,7 +37,7 @@ import pyflame_lib_bce as ui
 # ------------------------------------------------
 
 SCRIPT_NAME = "BCE"
-SCRIPT_VERSION = "1.1.0-beta2"
+SCRIPT_VERSION = "1.1.0-beta3"
 
 # ------------------------------------------------
 # BCE install paths
@@ -2466,7 +2466,7 @@ def _check_job(job):
         # Console on a phase change only: "running 82s SamplerCustomAdvanced 2/8" and "running 93s
         # SamplerCustomAdvanced 4/8" are one phase (numbers ignored), so a job posts ~10 lines,
         # not one every 10 s. Sampler steps are dropped; runner.log keeps the full heartbeat.
-        # A Build job's "25%" / "50%" / "75%" counts as a new phase, so those do post.
+        # A Build job's sampler percent ("12%", "25%", ...) counts as a new phase, so each step posts.
         phase = " ".join(word for word in status.split() if word.endswith("%") or not any(c.isdigit() for c in word))
         if status and phase != job.get("phase") and not status.startswith(("BUILD=", "frames=")):
             job["phase"] = phase

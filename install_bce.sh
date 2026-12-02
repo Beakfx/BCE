@@ -140,6 +140,9 @@ log "Set Templates Dir to: $USER_ROOT/templates"
 if [ -x "$COMFY_CLI/bin/comfy" ]; then
     echo
     log "Local files installed. Next, for cloud: build BCE's image on comfy.org and deploy it:"
+    echo
     echo "    bash \"$REPO_ROOT/cloud_build/make_build.sh\""
+    echo
     log "It asks before the deploy, the one step that bills. Guide: docs/cloud_build.md"
+    echo
 fi

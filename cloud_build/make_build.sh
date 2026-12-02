@@ -53,8 +53,11 @@ if [ "$1" != "deploy" ]; then
     fi
 
     log "Pushing (free; about 34 KB goes up, Comfy fetches the models itself)..."
+    # The push's upload events are machine-readable JSON: keep them in a file, show them only on failure.
     "$COMFY" --json build push "$SPEC" --models-dir "$REPO_ROOT/comfy_nodes/models" \
-        --custom-nodes-dir "$REPO_ROOT/comfy_nodes" > "$ANSWER" || { cat "$ANSWER"; stop "Push failed. Nothing was released or deployed."; }
+        --custom-nodes-dir "$REPO_ROOT/comfy_nodes" > "$ANSWER" 2> "$BUILD_DIR/last_push_events.log" \
+        || { cat "$BUILD_DIR/last_push_events.log" "$ANSWER"; stop "Push failed. Nothing was released or deployed."; }
+    log "Pushed."
 
     # The builder warns here about a model link it can't download. A release would be wasted.
     "$PY" - "$ANSWER" <<'PYEOF' || stop "Stopped before the release. Send Beak the lines above."
@@ -65,8 +68,49 @@ for w in warnings:
 sys.exit(any(w["field"].startswith("models[") for w in warnings))
 PYEOF
 
-    log "Cutting a release (free, uses one of your plan's release slots; 5 to 15 minutes)..."
-    "$COMFY" build release create "$SPEC" --target linux/nvidia --watch || stop "Release failed. Nothing was deployed."
+    log "Cutting a release (free, uses one of your plan's release slots; about 5 minutes)..."
+    log "Comfy builds BCE's ComfyUI on its side; each step prints as it finishes:"
+    RELEASE=$("$COMFY" --json build release create "$SPEC" --target linux/nvidia \
+        | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["data"]["releaseId"])') \
+        || stop "Release failed to start. Nothing was deployed."
+    # comfy-cli's own --watch prints "building" every few seconds; read the release's log instead
+    # and print a line per step, plus a heartbeat, so a quiet stretch doesn't look like a hang.
+    "$PY" - "$COMFY" "$RELEASE" <<'PYEOF' || stop "Release failed. Nothing was deployed."
+import json, subprocess, sys, time
+comfy, release = sys.argv[1], sys.argv[2]
+STEPS = [("cage self-check passed", "sandbox ready"), ("standalone python", "Python installed"),
+         ("installed torch", "PyTorch installed"), ("custom node installed", "BCE's nodes installed"),
+         ("installed the resolved lock", "packages installed"), ("ComfyUI booted", "ComfyUI starts with BCE's nodes: checked"),
+         ("delta_stream", "image uploaded"), ("assemble succeeded", "image done")]
+def cli(*args):
+    out = subprocess.run([comfy, "--json", *args], capture_output=True, text=True).stdout
+    try:
+        return json.loads(out).get("data") or {}
+    except ValueError:
+        return {}
+start, shown, last_print = time.time(), set(), time.time()
+while True:
+    log = cli("build", "release", "logs", release, "--target", "linux/nvidia").get("log", "")
+    for key, words in STEPS:
+        if key not in shown and key in log:
+            shown.add(key)
+            m, s = divmod(int(time.time() - start), 60)
+            print(f"[BCE]   {m}:{s:02d}  {words}", flush=True)
+            last_print = time.time()
+    status = cli("build", "release", "show", release).get("status", "")
+    if status == "complete":
+        m, s = divmod(int(time.time() - start), 60)
+        print(f"[BCE]   {m}:{s:02d}  release complete", flush=True)
+        break
+    if status in ("failed", "cancelled", "stopped"):
+        print(f"[BCE] Release {status}. Its log: comfy build release logs {release} --target linux/nvidia")
+        sys.exit(1)
+    if time.time() - last_print > 60:
+        m, s = divmod(int(time.time() - start), 60)
+        print(f"[BCE]   {m}:{s:02d}  still building...", flush=True)
+        last_print = time.time()
+    time.sleep(10)
+PYEOF
 fi
 
 [ -f "$SPEC" ] || stop "No Build '$NAME' here yet. Run without 'deploy' first."

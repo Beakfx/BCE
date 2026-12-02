@@ -1418,20 +1418,24 @@ def build_ensure_running(deployment, api_key, has_next):
 
     record = _http_json("GET", url, headers=headers, timeout=60)
     status = record.get("status")
+    # Artists see these lines: the deployment's own name (bce-h100), not its dep-... id.
+    name = record.get("name") or deployment
     if status == "ready":
         return True
     if status in ("stopped", "failed"):
-        log(f"{deployment}: {status}, starting it")
+        log(f"cloud GPU {name} is off; starting it (about a minute)")
         _http_json("POST", f"{url}/start", headers=headers, data=b"", timeout=60)
+        record = _http_json("GET", url, headers=headers, timeout=60)
+        status = record.get("status")
 
     t0 = time.time()
     gpu_wait_since = None
     last_log = 0
     while status != "ready":
         if status in ("stop_failed", "unhealthy"):
-            fail(f"{deployment} is {status}; check it at platform.comfy.org", 24)
+            fail(f"cloud GPU {name} is {status}; check it at platform.comfy.org, Deploy page", 24)
         if (time.time() - t0) > DEPLOY_START_TIMEOUT_S:
-            fail(f"{deployment} still {status} after {DEPLOY_START_TIMEOUT_S // 60} min", 24)
+            fail(f"cloud GPU {name} still {status} after {DEPLOY_START_TIMEOUT_S // 60} min", 24)
 
         # Staging models on a first start is real work; only time spent waiting counts: in Comfy's
         # start queue ("queued", 8 min on 2026-11-12) or for a GPU.
@@ -1441,20 +1445,20 @@ def build_ensure_running(deployment, api_key, has_next):
             if has_next and (time.time() - gpu_wait_since) > GPU_WAIT_S:
                 gpu = (record.get("computeConfig") or {}).get("gpuClass")
                 region = (record.get("computeConfig") or {}).get("region")
-                log(f"{deployment}: still {status} {step or ''} after {GPU_WAIT_S // 60} min ({gpu}, {region}); stopping it, trying the next one")
+                log(f"cloud GPU {name} still {status} {step or ''} after {GPU_WAIT_S // 60} min ({gpu}, {region}); stopping it, trying the next one")
                 _http_json("POST", f"{url}/stop", headers=headers, data=b"", timeout=60)
                 return False
         else:
             gpu_wait_since = None
 
         if (time.time() - last_log) >= 30:
-            log(f"{deployment}: {status} {step or ''} ({int(time.time() - t0)}s)")
+            log(f"cloud GPU {name} {status} ({int(time.time() - t0)}s)")
             last_log = time.time()
         time.sleep(10)
         record = _http_json("GET", url, headers=headers, timeout=60)
         status = record.get("status")
 
-    log(f"{deployment}: ready ({int(time.time() - t0)}s)")
+    log(f"cloud GPU {name} ready ({int(time.time() - t0)}s)")
     return True
 
 
@@ -1609,12 +1613,13 @@ def run_build(api_json):
                 # name to show: minutes of a bare "running" on a long shot.
                 log(f"saving results on the Build {int(time.time() - t0)}s")
             else:
-                # Sampler progress in quarters: "50%" is a new phase in the Flame console, steps are not.
-                # The Build's own overall value counts nodes, so it reads 85% with the sampler (where the
-                # time goes) half done; step/steps tracks the wait.
+                # Sampler progress as a percent: each new "%" is a new phase in the Flame console, so
+                # every sampler step posts one line (8 steps = 8 lines). The Build's own overall value
+                # counts nodes, so it reads 85% with the sampler (where the time goes) half done;
+                # step/steps tracks the wait.
                 steps = int(progress.get("steps") or 0)
-                quarter = int(int(progress.get("step") or 0) * 4 / steps) * 25 if steps else 0
-                done = f" {quarter}%" if quarter in (25, 50, 75) else ""
+                step = int(progress.get("step") or 0)
+                done = f" {step * 100 // steps}%" if steps and 0 < step < steps else ""
                 log(f"{status} {int(time.time() - t0)}s {progress.get('message') or ''}{done}")
             last_log = time.time()
         time.sleep(3)
