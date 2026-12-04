@@ -15,10 +15,19 @@ GPU="h100-sxm"
 REGION="anywhere"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-COMFY="$HOME/bce/comfy_cli/bin/comfy"
-PY="$HOME/bce/comfy_cli/bin/python"
-CONFIG="$HOME/bce/config/config.json"
-BUILD_DIR="$HOME/bce/comfy_build/$NAME"
+# BCE's location, as install_bce.sh wrote it beside the Flame hooks (~ and $USER allowed).
+BCE_HOME="$HOME/bce"
+HOME_FILE="/opt/Autodesk/shared/python/BCE/bce_home_location.txt"
+if [ -s "$HOME_FILE" ]; then
+    BCE_HOME="$(head -n 1 "$HOME_FILE")"
+    BCE_HOME="${BCE_HOME/#\~/$HOME}"
+    BCE_HOME="${BCE_HOME//\$\{USER\}/$USER}"
+    BCE_HOME="${BCE_HOME//\$USER/$USER}"
+fi
+COMFY="$BCE_HOME/comfy_cli/bin/comfy"
+PY="$BCE_HOME/comfy_cli/bin/python"
+CONFIG="$BCE_HOME/config/config.json"
+BUILD_DIR="$BCE_HOME/comfy_build/$NAME"
 SPEC="$BUILD_DIR/comfy-build.yaml"
 ANSWER="$BUILD_DIR/last_push.json"
 
@@ -68,7 +77,7 @@ for w in warnings:
 sys.exit(any(w["field"].startswith("models[") for w in warnings))
 PYEOF
 
-    log "Cutting a release (free, uses one of your plan's release slots; about 5 minutes)..."
+    log "Cutting a release (uses one of your plan's release slots; about 5 minutes)..."
     log "Comfy builds BCE's ComfyUI on its side; each step prints as it finishes:"
     RELEASE=$("$COMFY" --json build release create "$SPEC" --target linux/nvidia \
         | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["data"]["releaseId"])') \
@@ -118,7 +127,7 @@ fi
 echo
 echo "  Next: deploy on $GPU. This starts billing on your Comfy account:"
 echo "    - GPU time while a worker runs (about \$6.23/hr, 2026-11)"
-echo "    - model storage, about \$15/month, until you DELETE the deployment (stopped still counts)"
+echo "    - model storage, about \$15/month for each release you keep, until you delete it (stopped still counts)"
 read -r -p "[BCE] Deploy now? y/N " answer
 case "$answer" in
     y|Y) ;;
@@ -134,6 +143,36 @@ esac
 
 URL=$("$COMFY" --json deploy status "$SPEC" --deployment "$DEPLOYMENT" 2>/dev/null \
     | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["data"]["deployment"]["endpointUrl"])')
+
+# Every release you keep bills its own model storage (about $15/month each), even unused.
+# Old ones are only good for rolling back, so offer to delete the ones no deployment serves.
+OLD=$("$PY" - "$COMFY" "$SPEC" <<'PYEOF'
+import json, subprocess, sys
+comfy, spec = sys.argv[1], sys.argv[2]
+def cli(*args):
+    out = subprocess.run([comfy, "--json", *args], capture_output=True, text=True).stdout
+    return json.loads(out)["data"]
+in_use = {d["releaseId"] for d in cli("deploy", "ls", spec)["deployments"]}
+for r in cli("build", "release", "ls", spec)["releases"]:
+    if r["id"] not in in_use:
+        print(r["id"], r["version"])
+PYEOF
+) || OLD=""
+if [ -n "$OLD" ]; then
+    echo
+    log "Older releases of '$NAME' that no deployment uses (each bills model storage, about \$15/month):"
+    echo "$OLD" | while read -r id version; do echo "    v$version  $id"; done
+    read -r -p "[BCE] Delete them? Y/n " answer
+    case "$answer" in
+        n|N) log "Kept. Delete them later at platform.comfy.org, Deploy page, or: $COMFY build release delete <id>" ;;
+        *)
+            echo "$OLD" | while read -r id version; do
+                "$COMFY" build release delete "$id" --yes > /dev/null && log "Deleted v$version" \
+                    || log "Couldn't delete v$version ($id). Delete it at platform.comfy.org, Deploy page."
+            done
+            ;;
+    esac
+fi
 
 echo
 read -r -p "[BCE] Deployed. Stop it for now? BCE starts it again when you launch a job. Y/n " answer

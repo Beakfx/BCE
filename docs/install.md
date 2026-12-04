@@ -9,6 +9,9 @@ This guide walks you through installing BCE and picking a backend.
 Most artists need 10 minutes for local install plus however long Comfy
 takes to download models.
 
+Paths in these docs say `~/bce`, the default **BCE location**. If you picked
+another one when installing, read `~/bce` as that folder.
+
 ---
 
 ## 1. What you need
@@ -17,7 +20,7 @@ takes to download models.
 - One of:
   - **Local backend** — a workstation with an NVIDIA GPU and ComfyUI installed
   - **LAN backend** — a render node on your network with ComfyUI installed, plus a shared filesystem
-  - **Cloud backend** — a Comfy Cloud account ([platform.comfy.org](https://platform.comfy.org)) and API key. *Recommended default for Mac users — see [section 2](#2-mac-quick-path-cloud) for the short path.*
+  - **Cloud backend** — a paid Comfy Cloud plan ([platform.comfy.org](https://platform.comfy.org); Standard or up, the Free plan has no API access) and an API key. *Recommended default for Mac users — see [section 2](#2-mac-quick-path-cloud) for the short path.*
     Nodes that stock Comfy Cloud can't run (the LTX nodes today: Alpha Gen, Clean Plate, Clean Masked) need your own Comfy Build on cloud: see [section 5d](#5d-cloud-two-services-one-account).
 - **SAM3** — requires `ffmpeg` on the Flame workstation, on every backend. See [Getting ffmpeg](#getting-ffmpeg) below. Outpaint, Inpaint, Alpha, Clean Plate and Clean Masked don't need it.
 
@@ -71,7 +74,10 @@ Steps:
    No Homebrew? Get it from [brew.sh](https://brew.sh) first.
 
 2. **Get a Comfy Cloud API key.** Sign up at
-   [platform.comfy.org](https://platform.comfy.org) and generate a key.
+   [platform.comfy.org](https://platform.comfy.org), pick a paid plan
+   (Standard or up: the Free plan has no API access, and BCE fails with
+   `API Key authentication not supported in free tier accounts`), and
+   generate a key.
 
    > [!WARNING]
    > **Two sites, no link between them:** [cloud.comfy.org](https://cloud.comfy.org)
@@ -84,7 +90,8 @@ Steps:
    bash install_bce.sh
    ```
    The installer asks for `sudo` and copies code to
-   `/opt/Autodesk/shared/python/BCE/` and user files to `~/bce/`.
+   `/opt/Autodesk/shared/python/BCE/`. It asks where to put BCE's own
+   files; press Enter for `~/bce`.
 
 4. **Restart Flame.**
 
@@ -126,9 +133,22 @@ bash install_bce.sh
 (Use bash install_bce.sh, not ./install_bce.sh — zip downloads often lack the executable bit, which makes ./ fail with Permission denied. bash sidesteps it on Linux and Mac.)
 
 The installer will prompt for `sudo` (Flame's shared python folder is
-owned by root). It copies code to `/opt/Autodesk/shared/python/BCE/`
-and user files (docs, templates, sounds) to `~/bce/`. The Matchbox shaders that drive the BCE
-Batch nodes land in `~/bce/matchbox/` — you'll load them in section 7.
+owned by root). It copies code to `/opt/Autodesk/shared/python/BCE/`.
+
+It then asks for the **BCE location**: one folder for config, job folders,
+templates, docs, sounds and the cloud tools. Press Enter for `~/bce`, type `b`
+for a folder browser, or type a path. BCE makes a `bce` folder inside the
+folder you pick, unless it already ends in `bce`. Job folders can get big (a whole shot of
+EXRs per job), so a data or network drive is a good home. `$USER` is allowed,
+so one shop-wide answer works for every artist: `/mnt/nas/$USER`. The
+choice is saved in `/opt/Autodesk/shared/python/BCE/bce_home_location.txt`;
+run the installer again to change it. If you move it, the installer offers to
+bring your config along; old job folders stay where they were.
+
+The Matchbox shaders that drive the BCE Batch nodes go into Flame's own shader
+folder, `/opt/Autodesk/presets/<version>/matchbox/shaders/BCE/`, for every
+Flame version installed. **After installing a new Flame version, run the
+installer again** so it gets them too.
 
 The installer's last question, about **cloud tools** (`Install them? Y/n`), sets up comfy-cli,
 which makes and deploys your own Comfy Build: BCE's cloud for every node that
@@ -151,17 +171,18 @@ In Flame: **BCE → Setup and Config**.
 
 Fill in:
 
-- **Work Root** — where BCE writes job folders. Default `~/bce/bce_jobs` is
-  fine for local use. LAN users see section 5b.
-- **Templates Dir** — `~/bce/templates` (the installer puts them there).
+- **Work Root** — where BCE writes job folders. The default, `bce_jobs` in
+  your BCE location, is fine for local use. LAN users see section 5b.
+- **Templates Dir** — `templates` in your BCE location (the installer puts them there).
 - **Comfy Root** — local only. Browse to the folder you installed ComfyUI in
   and BCE fills in Comfy Root and Comfy Python for you
   (section 5a).
 - **Comfy Python** — local only. Filled in when you Browse; type it only if BCE can't find it.
 - **Cloud API Key** — paste from [platform.comfy.org](https://platform.comfy.org)
-  (cloud only).
+  (cloud only). It shows as dots; **API Key (show)** reveals it to check a paste.
 - **Build Deployment** — cloud LTX nodes only: your Comfy Build's deployment
-  URL (section 5d). Leave blank otherwise.
+  URL (section 5d). `make_build.sh` prints it as its last step; it's also on
+  your deployment's page at platform.comfy.org. Leave blank otherwise.
 - **Backend Mode** — `local`, `lan`, or `cloud`.
 
 Click Save.
@@ -290,7 +311,8 @@ The easiest backend to set up — no Comfy install needed.
 > [platform.comfy.org](https://platform.comfy.org) — and there is no navigation
 > between them. Go to platform.comfy.org first.
 
-1. Sign up and get your API key at [platform.comfy.org](https://platform.comfy.org).
+1. Sign up at [platform.comfy.org](https://platform.comfy.org), pick a paid plan
+   (Standard or up; the Free plan has no API access), and get your API key.
 2. In BCE Setup:
    - Backend Mode → `cloud`
    - Cloud API Key → paste the key
@@ -331,8 +353,8 @@ at [platform.comfy.org](https://platform.comfy.org). Both charge for GPU time:
   Some partner (API) nodes charge a fixed pile of credits per run on top; no BCE
   template uses any, so a BCE job only costs its GPU time.
 - **Build:** GPU time per second while a worker runs (about $6/hr for an H100),
-  plus model storage (about $15/month for BCE's 73 GB) for as long as the
-  deployment exists, even stopped.
+  plus model storage (about $15/month for BCE's 73 GB) for each release you
+  keep, even stopped. Keep one release: `make_build.sh` offers to delete the old ones.
 
 **Setting up a Build** takes about an hour the first time, once. Step by step:
 [cloud_build.md](cloud_build.md). Without one, the LTX nodes still run on
@@ -362,21 +384,24 @@ Cloud skips this step entirely.
 
 ## 7. Load the BCE Matchbox nodes in Flame
 
-After running the installer and BCE Setup, the Matchbox files live at
-`~/bce/matchbox/`.
+The installer puts the Matchbox files in Flame's shader folder,
+`/opt/Autodesk/presets/<version>/matchbox/shaders/BCE/`, so the BCE nodes
+show up like any other Matchbox:
 
-To use one in Batch:
-
-1. Add a Matchbox node to your batch schematic.
-2. Right-click → **Change Shader**.
-3. Navigate to `~/bce/matchbox/` and load `BCE_Outpaint`,
-   `BCE_Inpaint`, `BCE_SAM3`, `BCE_AlphaGen`, `BCE_CleanPlate` or
-   `BCE_CleanMask`.
+- **Batch Search:** start typing `BCE`.
+- **Node bin:** the Matchbox tab, in the `BCE` folder. If Flame was running
+  during the install, click **Refresh** under the node bin.
 
 How you organize Matchbox nodes long-term — node bins, favorites,
 shelves, project templates — is up to you and your studio's
-conventions. The files in `~/bce/matchbox/` are the source; copy or
-link them wherever suits your workflow.
+conventions. A shop that keeps shaders on a central server can copy the
+`BCE` folder there; Flame's `sysconfig.cfg` sets where it reads Matchbox
+shaders from.
+
+Once a BCE node is in your Batch: put the prompt in its Note, set its
+values, then right-click → **Launch AI Workflow**. When the job is done,
+right-click its Write File node → **BCE → Results Import...**.
+[usage.md](usage.md) has the full lifecycle.
 
 If something goes wrong, every BCE log line is prefixed `[BCE]`, so you
 can filter the Flame app log:
@@ -398,12 +423,19 @@ sudo mkdir -p /opt/Autodesk/shared/python/BCE
 sudo cp -r flame_python/* /opt/Autodesk/shared/python/BCE/
 ```
 
-**User files:**
+**Matchbox nodes (requires sudo; once per Flame version):**
 
 ```
-mkdir -p ~/bce/{config,docs,matchbox,sounds,templates,bce_jobs}
+sudo mkdir -p /opt/Autodesk/presets/<version>/matchbox/shaders/BCE
+sudo cp -r matchbox/* /opt/Autodesk/presets/<version>/matchbox/shaders/BCE/
+```
+
+**User files** (`~/bce` here; for another BCE location, use that folder and
+write its path into `/opt/Autodesk/shared/python/BCE/bce_home_location.txt`):
+
+```
+mkdir -p ~/bce/{config,docs,sounds,templates,bce_jobs}
 cp -r docs/*      ~/bce/docs/
-cp -r matchbox/*  ~/bce/matchbox/
 cp -r resources/sounds/* ~/bce/sounds/
 cp -r templates/* ~/bce/templates/
 ```
@@ -429,6 +461,11 @@ The most common issues:
   (section 5a).
 - **Cloud render fails with `401 Unauthorized`** — API key is missing
   or wrong. Re-paste from [platform.comfy.org](https://platform.comfy.org).
+- **`API Key authentication not supported in free tier accounts`** — the
+  Comfy account is on the Free plan, which has no API access. Any paid plan
+  (Standard or up) works. Partner-node credits don't count.
+- **BCE nodes don't show in Batch Search** — run the installer again (it
+  puts them in Flame's shader folder), then **Refresh** under the node bin.
 
 If you hit something not listed here, check the app log (`grep "[BCE]"`
 as shown above) and open an issue.

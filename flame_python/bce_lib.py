@@ -1,7 +1,7 @@
 #-------------------------------------
 # BCE - Shared Library
 #
-# BCE VERSION 1.1.0-beta3
+# BCE VERSION 1.1.0-beta4
 #
 #-------------------------------------
 
@@ -37,18 +37,28 @@ import pyflame_lib_bce as ui
 # ------------------------------------------------
 
 SCRIPT_NAME = "BCE"
-SCRIPT_VERSION = "1.1.0-beta3"
+SCRIPT_VERSION = "1.1.0-beta4"
 
 # ------------------------------------------------
 # BCE install paths
 # ------------------------------------------------
 
-BCE_HOME = os.path.join(os.path.expanduser("~"), "bce")
-CONFIG_DIR = os.path.join(BCE_HOME, "config")
-CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
-
 SCRIPT_PATH = "/opt/Autodesk/shared/python/BCE"
 RUNNER_PY = SCRIPT_PATH + "/bce_runner.py"
+
+# Where BCE keeps config, jobs, templates and cloud tools: the installer writes it into
+# bce_home_location.txt beside these hooks. ~ and $USER are allowed, so one line can serve a
+# whole shop (/mnt/nas/$USER/bce). No file = ~/bce, as before.
+BCE_HOME = os.path.expanduser("~/bce")
+BCE_HOME_FILE = os.path.join(SCRIPT_PATH, "bce_home_location.txt")
+if os.path.isfile(BCE_HOME_FILE):
+    with open(BCE_HOME_FILE, "r", encoding="utf-8") as f:
+        _line = f.read().strip()
+    if _line:
+        BCE_HOME = os.path.expanduser(os.path.expandvars(_line))
+
+CONFIG_DIR = os.path.join(BCE_HOME, "config")
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 
 # ------------------------------------------------
 # BCE default config values
@@ -242,8 +252,19 @@ class BCESetupUI:
             text=self.cfg.get("cloud_deployment_id", ""),
             placeholder_text="paste the deployment URL from platform.comfy.org",
         )
+        # The key shows as dots (screen shares, over-the-shoulder). The toggle in the label column
+        # reveals it to check a paste; it sits there so the key keeps the full row width.
         self.cloud_api_key_entry = ui.PyFlameEntry(
             text=self.cfg.get("cloud_api_key", "")
+        )
+        self.cloud_api_key_entry.setEchoMode(ui.QtWidgets.QLineEdit.EchoMode.Password)
+        key_show_btn = ui.PyFlamePushButton(
+            text="API Key (show)",
+            button_checked=False,
+            connect=lambda: self.cloud_api_key_entry.setEchoMode(
+                ui.QtWidgets.QLineEdit.EchoMode.Normal if key_show_btn.isChecked()
+                else ui.QtWidgets.QLineEdit.EchoMode.Password
+            ),
         )
 
         # Browse (or a click on the path) picks your own .wav in Flame's browser; the button turns the sound on or off.
@@ -349,7 +370,7 @@ class BCESetupUI:
         gl.addWidget(ui.PyFlameLabel(text="Cloud Setup", style=ui.Style.UNDERLINE), 13, 0, 1, 6)
         gl.addWidget(ui.PyFlameLabel(text="Cloud Server"), 14, 0)
         gl.addWidget(self.cloud_url_entry, 14, 1, 1, 5)
-        gl.addWidget(ui.PyFlameLabel(text="API Key"), 15, 0)
+        gl.addWidget(key_show_btn, 15, 0)
         gl.addWidget(self.cloud_api_key_entry, 15, 1, 1, 5)
         gl.addWidget(ui.PyFlameLabel(text="Build Deployment"), 16, 0)
         gl.addWidget(self.cloud_deployment_entry, 16, 1, 1, 5)
@@ -470,6 +491,8 @@ def save_config(cfg):
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         f.write(text)
         f.write("\n")
+    # It holds the API key in plain text: owner-only, like ~/.ssh files.
+    os.chmod(CONFIG_PATH, 0o600)
 
 
 # Ensure the BCE work root exists

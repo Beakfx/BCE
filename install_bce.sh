@@ -7,7 +7,16 @@ log() {
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FLAME_DEST="/opt/Autodesk/shared/python/BCE"
-USER_ROOT="$HOME/bce"
+HOME_FILE="$FLAME_DEST/bce_home_location.txt"
+
+# ~ and $USER, the same two the Flame hooks and make_build.sh expand when they read HOME_FILE.
+expand_home() {
+    local p="$1"
+    p="${p/#\~/$HOME}"
+    p="${p//\$\{USER\}/$USER}"
+    p="${p//\$USER/$USER}"
+    echo "$p"
+}
 
 cd "$REPO_ROOT"
 
@@ -60,14 +69,95 @@ else
     log "ffmpeg found: $(command -v ffmpeg)"
 fi
 
+# === BCE location: config, jobs, templates, docs, sounds, cloud tools ===
+# One folder, anywhere (a network drive is fine): the jobs folder can fill a system drive.
+# Kept as typed in HOME_FILE beside the hooks, so $USER can serve a shop: /mnt/nas/$USER/bce.
+OLD_HOME_RAW="~/bce"
+if [ -s "$HOME_FILE" ]; then OLD_HOME_RAW="$(head -n 1 "$HOME_FILE")"; fi
+HOME_RAW="$OLD_HOME_RAW"
+
+if [ -t 0 ]; then
+    echo
+    echo "  Location for BCE: config, jobs (these get big), templates, docs, cloud tools."
+    echo "  Pick or type a folder and BCE goes in a bce folder inside it (/mnt/MEDIA -> /mnt/MEDIA/bce)."
+    echo "  A network drive is fine. \$USER is allowed, e.g. /mnt/nas/\$USER"
+    echo "  Enter keeps it, b opens a folder browser, or type a full path."
+    read -r -e -p "[BCE] Location [$OLD_HOME_RAW]: " answer
+    case "$answer" in
+        "") ;;
+        b|B)
+            start="$(expand_home "$OLD_HOME_RAW")"
+            [ -d "$start" ] || start="$HOME"
+            if command -v kdialog >/dev/null 2>&1 && [ -n "$DISPLAY" ]; then
+                picked="$(kdialog --getexistingdirectory "$start" 2>/dev/null)" && HOME_RAW="$picked"
+            elif command -v zenity >/dev/null 2>&1 && [ -n "$DISPLAY" ]; then
+                picked="$(zenity --file-selection --directory --title="Location for BCE" --filename="$start/" 2>/dev/null)" && HOME_RAW="$picked"
+            else
+                log "No folder browser here; type the path instead."
+                read -r -e -p "[BCE] Location [$OLD_HOME_RAW]: " answer
+                if [ -n "$answer" ]; then HOME_RAW="$answer"; fi
+            fi
+            ;;
+        *) HOME_RAW="$answer" ;;
+    esac
+fi
+
+HOME_RAW="${HOME_RAW%/}"
+USER_ROOT="$(expand_home "$HOME_RAW")"
+OLD_ROOT="$(expand_home "$OLD_HOME_RAW")"
+case "$USER_ROOT" in
+    /*) ;;
+    *) log "Use a full path (starting with / or ~), not: $HOME_RAW"; exit 1 ;;
+esac
+# A new pick gets a bce folder made inside it, so BCE's folders never land loose among the
+# user's: /mnt/MEDIA -> /mnt/MEDIA/bce. Left as is: a path already ending in /bce, and a folder
+# with a config/ in it (an earlier BCE location).
+if [ "$USER_ROOT" != "$OLD_ROOT" ] && [ "$(basename "$USER_ROOT")" != "bce" ] && [ ! -d "$USER_ROOT/config" ]; then
+    HOME_RAW="$HOME_RAW/bce"
+    USER_ROOT="$USER_ROOT/bce"
+fi
+mkdir -p "$USER_ROOT" || { log "Can't create $USER_ROOT. Check the path and permissions, then run again."; exit 1; }
+log "BCE location: $USER_ROOT"
+
 log "Installing Flame Python hooks..."
 sudo mkdir -p "$FLAME_DEST"
 sudo rsync -a flame_python/ "$FLAME_DEST/"
+echo "$HOME_RAW" | sudo tee "$HOME_FILE" >/dev/null
+sudo chmod 644 "$HOME_FILE"
+
+# Moved location: bring the old config along, so Setup (API key, Comfy paths) isn't redone.
+# Paths inside it that pointed into the old location are moved with it. Old jobs stay put.
+if [ "$USER_ROOT" != "$OLD_ROOT" ] && [ -f "$OLD_ROOT/config/config.json" ] && [ ! -f "$USER_ROOT/config/config.json" ]; then
+    answer="y"
+    if [ -t 0 ]; then
+        read -r -p "[BCE] Copy your config from $OLD_ROOT? Y/n " answer
+    fi
+    case "$answer" in
+        n|N) log "Config not copied. Open BCE > Setup and Config in Flame to set it up." ;;
+        *)
+            mkdir -p "$USER_ROOT/config"
+            python3 - "$OLD_ROOT" "$USER_ROOT" <<'EOF'
+import json, os, sys
+old, new = sys.argv[1], sys.argv[2]
+with open(os.path.join(old, "config", "config.json"), encoding="utf-8") as f:
+    cfg = json.load(f)
+for key, value in cfg.items():
+    if isinstance(value, str) and (value == old or value.startswith(old + "/")):
+        cfg[key] = new + value[len(old):]
+dst = os.path.join(new, "config", "config.json")
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+os.chmod(dst, 0o600)
+EOF
+            log "Config copied. Old jobs stay in $OLD_ROOT; delete them when you're done with them."
+            ;;
+    esac
+fi
 
 log "Creating user BCE folders..."
 mkdir -p \
     "$USER_ROOT/docs" \
-    "$USER_ROOT/matchbox" \
     "$USER_ROOT/sounds" \
     "$USER_ROOT/templates" \
     "$USER_ROOT/templates/write_nodes" \
@@ -78,8 +168,27 @@ mkdir -p \
 log "Installing docs..."
 rsync -a docs/ "$USER_ROOT/docs/"
 
-log "Installing matchbox files..."
-rsync -a matchbox/ "$USER_ROOT/matchbox/"
+# Matchbox: into Flame's own shader folder, one per installed Flame version (as Logik Portal
+# does), so the BCE nodes show in the Matchbox bin and in Batch Search.
+log "Installing Matchbox nodes into Flame's shader folders..."
+found_flame=0
+for shaders in /opt/Autodesk/presets/*/matchbox/shaders; do
+    [ -d "$shaders" ] || continue
+    sudo mkdir -p "$shaders/BCE"
+    sudo rsync -a matchbox/ "$shaders/BCE/"
+    log "  $shaders/BCE"
+    found_flame=1
+done
+if [ "$found_flame" = 0 ]; then
+    log "WARNING: no Flame shader folder found (/opt/Autodesk/presets/<version>/matchbox/shaders)."
+    log "Install Flame, then run this installer again for the Matchbox nodes."
+fi
+for old_mbox in "$OLD_ROOT/matchbox" "$USER_ROOT/matchbox"; do
+    if [ -d "$old_mbox" ]; then
+        log "No longer used (Matchbox nodes live in Flame's shader folder now): $old_mbox"
+    fi
+    if [ "$OLD_ROOT" = "$USER_ROOT" ]; then break; fi
+done
 
 log "Installing sounds..."
 rsync -a resources/sounds/ "$USER_ROOT/sounds/"
@@ -132,6 +241,7 @@ fi
 log "Install complete."
 log "Flame hooks installed to: $FLAME_DEST"
 log "User files installed to: $USER_ROOT"
+log "After installing a new Flame version, run this installer again (Matchbox nodes)."
 log "In Flame, open BCE > Setup and Config."
 log "Set Work Root to: $USER_ROOT/bce_jobs"
 log "Set Templates Dir to: $USER_ROOT/templates"

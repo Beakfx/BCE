@@ -43,7 +43,7 @@ Three render backends, switched with a toggle in Setup:
 
 - **Local** — ComfyUI on your workstation
 - **LAN** — ComfyUI on a render node, via a shared filesystem
-- **Cloud** — Comfy Cloud (account + API key). The LTX nodes run on your own Comfy Build on the same account; see [install.md §5d](docs/install.md#5d-cloud-two-services-one-account)
+- **Cloud** — Comfy Cloud (a paid plan + API key; the Free plan has no API access). The LTX nodes run on your own Comfy Build on the same account; see [install.md §5d](docs/install.md#5d-cloud-two-services-one-account)
 
 You can use more than one — local for fast iteration, LAN if you have a render node, or cloud for offsite rendering. Cloud is good for when your GPU is busy, and great if you're on a Mac.
 
@@ -103,6 +103,22 @@ Then **BCE → Setup and Config** in Flame.
 See **[install.md](docs/install.md)** for the full walkthrough, including
 picking and configuring a backend.
 
+### Your first job
+
+1. Run the installer, restart Flame, then **BCE → Setup and Config**: pick a
+   backend, fill in its fields, Save.
+2. In Batch, add a BCE node: Search, start typing `BCE`. They're Matchbox
+   nodes, also in the Matchbox node bin's `BCE` folder.
+3. Connect your clip. Not sure what a node wants? Right-click it and open
+   its **Usage** item.
+4. Type the prompt in the node's Note, and set its values.
+5. Right-click the node → **Launch AI Workflow**. Progress shows in the
+   message console and the node's compass color.
+6. When it's done, right-click the job's Write File node → **BCE → Results
+   Import...**. The result comes in as a cached clip.
+
+More in [usage.md](docs/usage.md).
+
 ---
 
 ## Documentation
@@ -121,7 +137,7 @@ picking and configuring a backend.
 ## Requirements
 
 - Autodesk Flame 2023.1 or later, Linux or Mac
-- One backend: a local NVIDIA GPU, a LAN render node, or a Comfy Cloud account
+- One backend: a local NVIDIA GPU, a LAN render node, or a paid Comfy Cloud plan (Standard or up)
 - **SAM3:** `ffmpeg` on the Flame workstation — see [install.md](docs/install.md) for install commands
 - **LTX nodes:** a 24 GB+ NVIDIA GPU locally, or a Comfy Build on cloud
 

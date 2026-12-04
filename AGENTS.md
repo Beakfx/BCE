@@ -41,13 +41,18 @@ Install docs: `docs/install.md` (BCE, Setup, backends), `docs/comfy_install.md`
 (ComfyUI on Linux; §7 = BCE's node pack, needed by every node; §8 = LTX pack and models), `docs/cloud_build.md`
 (Comfy Build). Errors and fixes: `docs/troubleshooting.md`.
 
-Where things live after install:
+Where things live after install. `~/bce` is the default BCE location; the installer
+asks, and saves the answer in `bce_home_location.txt` beside the code (`~` and `$USER`
+allowed). Read `~/bce` below as that folder.
 
 ```
 /opt/Autodesk/shared/python/BCE/      code (the hook), from flame_python/
-~/bce/config/config.json              made by BCE > Setup and Config, never by the installer
+    bce_home_location.txt             the BCE location (no file = ~/bce)
+/opt/Autodesk/presets/<version>/matchbox/shaders/BCE/
+                                      Matchbox nodes, per Flame version (Batch Search, node bin)
+~/bce/config/config.json              made by BCE > Setup and Config (the installer only copies
+                                      an existing one when the BCE location moves); mode 600
 ~/bce/templates/                      ComfyUI API templates (+ gui_versions/, write_nodes/)
-~/bce/matchbox/                       Matchbox nodes, loaded with Change Shader
 ~/bce/docs/                           docs; docs/usage/<shader>.md is the node's Usage window
 ~/bce/sounds/                         done / fail sounds
 ~/bce/bce_jobs/<category>/<job_id>/   job folders (safe to delete; imports are cached)
@@ -235,7 +240,7 @@ resources/                    sounds/ (installed), images/ (icon masters)
 comfy_nodes/ComfyUI-BCE/      BCE's own ComfyUI pack: whole-clip EXR load/save (LTX nodes)
 comfy_nodes/models/           small model files BCE ships (the LTX empty-prompt conditioning)
 cloud_build/comfy-build.yaml  the Comfy Build spec for the LTX nodes on cloud
-install_bce.sh                installer: code to /opt (sudo), user files to ~/bce
+install_bce.sh                installer: code + Matchbox to /opt (sudo), user files to the BCE location
 ```
 
 The installer does **not** create `config.json`: the user makes it in

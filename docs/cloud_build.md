@@ -31,11 +31,13 @@ Check [comfy.org/pricing](https://comfy.org/pricing): these are from 2026-10.
 
 - **GPU time, per second, only while a worker runs.** H100 SXM about $6.23/hr.
   A 2K Clean Plate of 33 frames costs about $0.50 including the cold start. A worker
-  stays warm about 3 minutes after a job, then shuts off.
-- **Model storage, $0.20/GB/month**, for as long as a deployment exists, *even
-  stopped*. BCE's models are about 73 GB, so about $15/month. Only deleting the
-  deployment ends it.
-- Builds and releases themselves are free. Your plan caps how many you can have
+  stays warm about 3 minutes after a job (billed), then shuts off. A deployment
+  that says ready or stopped with no worker running costs no GPU time.
+- **Model storage, $0.20/GB/month, for every release you keep**, *even one no
+  deployment uses*. BCE's models are about 73 GB, so about $15/month per release.
+  Four old releases left lying around cost about $60/month. Keep one: the script
+  offers to delete the old ones when you update.
+- Builds are free. Your plan caps how many you can have
   (Standard: 5 Builds, 2 deployments, 5 releases).
 
 > [!WARNING]
@@ -78,15 +80,18 @@ From the BCE folder:
 bash cloud_build/make_build.sh
 ```
 
-It does four things:
+It does five things:
 
 1. **Push**: sends the recipe to your Comfy account. Free, seconds. If Comfy says
    it can't download a model, the script stops here.
-2. **Release**: Comfy freezes the recipe and builds it. Free, 5 to 15 minutes.
+2. **Release**: Comfy freezes the recipe and builds it. 5 to 15 minutes. No GPU
+   charge, but from here each release bills model storage.
 3. **Deploy**: asks first, because **this is where billing starts**. Copies the
    models next to an H100: 5 to 15 minutes, sometimes longer when Comfy is busy.
    Always `--min 0`.
-4. **Stop**: offers to stop the deployment. Say yes: BCE starts it again when you
+4. **Clean up**: on an update, offers to delete the older releases no deployment
+   uses. Say yes: each one bills about $15/month in storage.
+5. **Stop**: offers to stop the deployment. Say yes: BCE starts it again when you
    launch a job.
 
 Then it prints your deployment's URL.
@@ -123,8 +128,8 @@ free GPU for 5 minutes, BCE stops it and tries the next.
 - **Watch it** on the Deploy page at platform.comfy.org: status, workers, 7-day
   spend.
 - **Stop it** there too when you're done for the day, and check the status says
-  Stopped. `unhealthy` bills like `ready`. If it says `stop_failed`, stop it again.
-- **Delete it** to end the storage charge. Making it again is
+  Stopped. If it says `unhealthy` or `stop_failed`, stop it again.
+- **Delete it, and the Build's releases,** to end the storage charge. Making it again is
   `make_build.sh deploy`, but it gets a new URL.
 
 ## Updating the Build
@@ -136,7 +141,8 @@ run the same script from the new BCE folder:
 bash cloud_build/make_build.sh
 ```
 
-Same deployment, same URL, nothing to change in BCE Setup. If you hit the
+Same deployment, same URL, nothing to change in BCE Setup. Once the new release
+is deployed, say yes when the script offers to delete the old one. If you hit the
 release limit, delete an old release at platform.comfy.org first.
 
 ---

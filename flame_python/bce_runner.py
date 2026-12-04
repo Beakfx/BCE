@@ -154,7 +154,14 @@ def save_failed_flag(error):
 # leaving the building, or off during a run of quick SAM jobs. Unreadable config = the launch value.
 def sound_path(kind):
     try:
-        with open(os.path.expanduser("~/bce/config/config.json"), "r", encoding="utf-8") as f:
+        # BCE's location, as the installer wrote it beside the hooks (bce_lib reads the same file).
+        bce_home = "~/bce"
+        home_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bce_home_location.txt")
+        if os.path.isfile(home_file):
+            with open(home_file, "r", encoding="utf-8") as f:
+                bce_home = f.read().strip() or bce_home
+        config_path = os.path.join(os.path.expanduser(os.path.expandvars(bce_home)), "config", "config.json")
+        with open(config_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
         return str(cfg.get(f"{kind}_sound") or "").strip() if cfg.get(f"{kind}_sound_on", True) else ""
     except Exception:
