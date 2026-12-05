@@ -336,7 +336,7 @@ def validate_api_template(job):
     job["_api_template_name"] = template_name
 
     template_path = os.path.join(
-        cfg.get("templates_dir", bce.TEMPLATES_DIR),
+        bce.TEMPLATES_DIR,
         template_name,
     )
 

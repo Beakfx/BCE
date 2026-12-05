@@ -260,7 +260,7 @@ def _read_normalized_mbox_setup(mbox_setup_path):
 # Load the node's API template and fail early when a BCE tag is missing
 # Consumes job, template file name, preview flag; returns template data
 def _load_api_template(job, template_name, preview):
-    template_path = os.path.join(job["cfg"].get("templates_dir", bce.TEMPLATES_DIR), template_name)
+    template_path = os.path.join(bce.TEMPLATES_DIR, template_name)
     with open(template_path, "r", encoding="utf-8") as f:
         data = json.load(f)
 

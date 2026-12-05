@@ -99,7 +99,7 @@ Steps:
    - **Backend Mode** → `cloud`
    - **Cloud API Key** → paste the key from step 2
    - Leave Comfy Root and Comfy Python blank
-   - Work Root and Templates Dir can stay at their defaults
+   - Work Root can stay at its default
 
 6. **Load the Matchbox nodes** — see [section 7](#7-load-the-bce-matchbox-nodes-in-flame).
 
@@ -173,7 +173,6 @@ Fill in:
 
 - **Work Root** — where BCE writes job folders. The default, `bce_jobs` in
   your BCE location, is fine for local use. LAN users see section 5b.
-- **Templates Dir** — `templates` in your BCE location (the installer puts them there).
 - **Comfy Root** — local only. Browse to the folder you installed ComfyUI in
   and BCE fills in Comfy Root and Comfy Python for you
   (section 5a).
@@ -256,26 +255,56 @@ If that prints ComfyUI's help, both are right.
 
 ### 5b. LAN
 
-LAN mode requires both machines to use the same Work Root path.
-Job manifests written at launch embed absolute paths — if those
-paths don't resolve identically on the render node, the render fails.
+A LAN render node is another machine on your network running ComfyUI.
+BCE sends it each job.
 
-The standard setup achieves this with one bind mount: the artist's
-`~/bce/bce_jobs` folder is shared over the network *and* bind-mounted
-locally at `/mnt/bce_jobs`. The render node mounts the same share at
-the same path. Both machines set Work Root to `/mnt/bce_jobs`. Every
-path in every manifest resolves unchanged on both ends.
+**BCE doesn't start or stop Comfy on a LAN node** (it does for Local and
+Cloud). Start Comfy there before you launch; it keeps running after.
 
-**LAN Comfy must be running before you use BCE.** Unlike local mode,
-BCE does not start or stop Comfy on a LAN render node — the render
-node runs Comfy as a persistent service and BCE connects to it. Start
-Comfy on the render node before launching a job.
+**On the render node:**
 
-**On the artist workstation:**
+1. Install ComfyUI (see [comfy_install.md](comfy_install.md)) with the
+   models and custom nodes the templates need (section 6).
+2. Start Comfy so other machines can reach it:
+   ```
+   python main.py --listen 0.0.0.0 --port 8188
+   ```
+   Without `--listen`, Comfy only answers on the render node itself.
+   Comfy has no login, so keep it on a network you trust.
+   If the node runs a firewall (Rocky does by default), open the port:
+   ```
+   sudo firewall-cmd --add-port=8188/tcp --permanent && sudo firewall-cmd --reload
+   ```
+3. Mount the artist's jobs folder at the same path the artist uses (see
+   **Shared jobs folder** below).
+
+**On the Flame machine, in BCE Setup:**
+
+- Click **LAN** under Rendering Method (typing the address isn't enough).
+- **Server Address**: the render node's IP or hostname, e.g. `192.168.0.70`.
+- **Server Port**: `8188`, or whatever `--port` says on the render node.
+- **Work Root**: the shared jobs folder.
+
+To check the connection, open `http://192.168.0.70:8188` (your node's
+address) in a browser on the Flame machine: Comfy's page should come up.
+Then launch as usual.
+
+**Shared jobs folder.** BCE gives Comfy file paths, not files: Comfy
+reads each job's source frames from the job folder, and the LTX nodes
+write their result frames into the job's `comfy_out`. (Still results
+come back by download.) So the render node needs the jobs folder at the
+same path the Flame machine uses, with read and write access.
+
+One way to do it is a bind mount: share the artist's `~/bce/bce_jobs`
+over the network *and* bind-mount it locally at `/mnt/bce_jobs`; the
+render node mounts the same share at `/mnt/bce_jobs`. Work Root is
+`/mnt/bce_jobs` in Setup, and every path resolves on both machines.
+
+On the artist workstation:
 
 1. Share `~/bce/bce_jobs` over the network (Samba, NFS, whatever your
    shop uses).
-2. Bind-mount `~/bce/bce_jobs` to `/mnt/bce_jobs`. On Linux:
+2. Bind-mount it to `/mnt/bce_jobs`. On Linux:
    ```
    sudo mkdir -p /mnt/bce_jobs
    sudo mount --bind ~/bce/bce_jobs /mnt/bce_jobs
@@ -285,21 +314,36 @@ Comfy on the render node before launching a job.
    mounts.
 3. In BCE Setup, set Work Root to `/mnt/bce_jobs`.
 
-**On the LAN render node:**
-
-1. Mount the artist's share at `/mnt/bce_jobs`.
-2. Install ComfyUI on the render node (see [comfy_install.md](comfy_install.md)).
-3. In BCE Setup, set Work Root to `/mnt/bce_jobs`, Backend Mode to
-   `lan`, and LAN Host to the render node's hostname or IP.
-
-Both machines now see the same jobs at the same path. Manifest paths
-written by the Flame machine resolve on the render node.
+On the render node, mount the artist's share at `/mnt/bce_jobs`.
 
 **Switching between local and LAN:** leave Work Root on the LAN path
 permanently. The bind mount means local renders still hit `~/bce/bce_jobs`
-physically, so switching modes is just the Backend Mode toggle — no
+physically, so switching is just the Rendering Method buttons — no
 path juggling. If the render farm is down, switch to cloud as the
 fallback.
+
+**No second machine: Comfy on the Flame box as another user.** Some setups run Comfy
+under its own Linux user, so custom nodes can't touch the artist's
+files. BCE can't start that Comfy itself, so Local mode won't work. Use
+LAN mode pointed at this machine instead:
+
+1. Start Comfy as its own user, listening on this machine only, e.g.
+   `--listen 127.0.0.1 --port 8189` (any free port).
+2. Let that user into the jobs folder. Comfy reads the source frames
+   there and, for the LTX nodes, writes the result frames into each
+   job's `comfy_out`. Once, as the artist (use your Comfy user's name):
+   ```
+   setfacl -m u:comfyuser:x ~ ~/bce
+   setfacl -R -m u:comfyuser:rwX -m d:u:comfyuser:rwX ~/bce/bce_jobs
+   ```
+   The first line lets it pass through the folders above the jobs
+   folder (here `~` and `~/bce`) without listing them. The second gives
+   it the jobs folder; `d:` passes that on to every job made later.
+   NTFS drives ignore these (everything is open there anyway), and some
+   network shares handle permissions their own way.
+3. In Setup, click **LAN** under Rendering Method (typing the address
+   isn't enough), Server Address `127.0.0.1`, Server Port from step 1.
+   Work Root stays where it is: both users see the same path.
 
 ### 5c. Cloud
 

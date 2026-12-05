@@ -1,7 +1,7 @@
 #-------------------------------------
 # BCE - Shared Library
 #
-# BCE VERSION 1.1.0-beta4
+# BCE VERSION 1.1.0-beta5
 #
 #-------------------------------------
 
@@ -37,7 +37,7 @@ import pyflame_lib_bce as ui
 # ------------------------------------------------
 
 SCRIPT_NAME = "BCE"
-SCRIPT_VERSION = "1.1.0-beta4"
+SCRIPT_VERSION = "1.1.0-beta5"
 
 # ------------------------------------------------
 # BCE install paths
@@ -65,10 +65,10 @@ CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 # ------------------------------------------------
 
 DEFAULT_WORK_ROOT = os.path.join(BCE_HOME, "bce_jobs")
-DEFAULT_TEMPLATES_DIR = os.path.join(BCE_HOME, "templates")
-DEFAULT_DONE_SOUND = os.path.join(BCE_HOME, "sounds", "bce_drum_sound.wav")
+DEFAULT_DONE_SOUND = os.path.join(BCE_HOME, "sounds", "bce_drums_remix.wav")
 DEFAULT_FAIL_SOUND = os.path.join(BCE_HOME, "sounds", "bce_fail.wav")
-TEMPLATES_DIR = DEFAULT_TEMPLATES_DIR
+# Templates always live in the BCE location (the installer refreshes them there).
+TEMPLATES_DIR = os.path.join(BCE_HOME, "templates")
 DEFAULT_BACKEND_MODE = "local"
 DEFAULT_LAN_PORT = "8188"
 DEFAULT_CLOUD_URL = "https://cloud.comfy.org"
@@ -126,7 +126,6 @@ class BCESetupUI:
         self.window = None
 
         self.work_root_entry = None
-        self.templates_entry = None
 
         self.comfy_root_entry = None
         self.comfy_py_entry = None
@@ -149,6 +148,11 @@ class BCESetupUI:
 
     def show(self):
         self._build()
+        # PyFlameWindow centers itself while still empty, so the finished dialog hangs low and right;
+        # center it again now that its rows are in.
+        self.window.adjustSize()
+        screen = self.window.screen().availableGeometry()
+        self.window.move(screen.center() - self.window.rect().center())
         self.window.show()
 
     def _build(self):
@@ -159,7 +163,6 @@ class BCESetupUI:
 
         def on_save():
             self.cfg["work_root"] = self.work_root_entry.text().strip()
-            self.cfg["templates_dir"] = self.templates_entry.text().strip()
 
             # local comfy
             self.cfg["comfy_root"] = self.comfy_root_entry.text().strip()
@@ -211,12 +214,12 @@ class BCESetupUI:
             grid_layout_columns=6,
             grid_layout_rows=20,
         )
+        # PyFlameWindow shows itself on creation. Keep it hidden until it's built and placed (see show()):
+        # moving it once it's on screen leaves a ghost of it behind in Flame.
+        self.window.hide()
 
         self.work_root_entry = ui.PyFlameEntry(
             text=self.cfg.get("work_root", DEFAULT_WORK_ROOT)
-        )
-        self.templates_entry = ui.PyFlameEntry(
-            text=self.cfg.get("templates_dir", DEFAULT_TEMPLATES_DIR)
         )
 
         # Browse to the Comfy install folder; BCE then finds main.py and Comfy's Python itself.
@@ -304,8 +307,6 @@ class BCESetupUI:
         gl.addWidget(ui.PyFlameLabel(text="BCE Config", style=ui.Style.UNDERLINE), 0, 0, 1, 6)
         gl.addWidget(ui.PyFlameLabel(text="Work Root"), 1, 0)
         gl.addWidget(self.work_root_entry, 1, 1, 1, 5)
-        gl.addWidget(ui.PyFlameLabel(text="Templates Dir"), 2, 0)
-        gl.addWidget(self.templates_entry, 2, 1, 1, 5)
 
 
 
@@ -313,7 +314,7 @@ class BCESetupUI:
         # Rendering Method
         # ------------------------------------------------
 
-        gl.addWidget(ui.PyFlameLabel(text="Rendering Method", style=ui.Style.UNDERLINE), 3, 0, 1, 6)
+        gl.addWidget(ui.PyFlameLabel(text="Rendering Method", style=ui.Style.UNDERLINE), 2, 0, 1, 6)
 
         self.local_btn = ui.PyFlamePushButton(
             text="Local",
@@ -333,73 +334,73 @@ class BCESetupUI:
             connect=lambda: set_mode("cloud"),
         )
 
-        gl.addWidget(self.local_btn, 4, 0)
-        gl.addWidget(ui.PyFlameLabel(text="<i> This Machine</i>"), 4, 1, 1, 5)
+        gl.addWidget(self.local_btn, 3, 0)
+        gl.addWidget(ui.PyFlameLabel(text="<i> This Machine</i>"), 3, 1, 1, 5)
 
-        gl.addWidget(self.lan_btn, 5, 0)
-        gl.addWidget(ui.PyFlameLabel(text="<i> Network Render Node</i>"), 5, 1, 1, 5)
+        gl.addWidget(self.lan_btn, 4, 0)
+        gl.addWidget(ui.PyFlameLabel(text="<i> Network Render Node</i>"), 4, 1, 1, 5)
 
-        gl.addWidget(self.cloud_btn, 6, 0)
-        gl.addWidget(ui.PyFlameLabel(text="<i>  Comfy Cloud (stills) + your Build (LTX video)</i>"), 6, 1, 1, 5)
+        gl.addWidget(self.cloud_btn, 5, 0)
+        gl.addWidget(ui.PyFlameLabel(text="<i>  Comfy Cloud (stills) + your Build (LTX video)</i>"), 5, 1, 1, 5)
 
         # ------------------------------------------------
         # Local Comfy
         # ------------------------------------------------
 
-        gl.addWidget(ui.PyFlameLabel(text="Local Comfy", style=ui.Style.UNDERLINE), 7, 0, 1, 6)
-        gl.addWidget(ui.PyFlameLabel(text="Comfy Root"), 8, 0)
-        gl.addWidget(self.comfy_root_entry, 8, 1, 1, 4)
-        gl.addWidget(comfy_browse_btn, 8, 5)
-        gl.addWidget(ui.PyFlameLabel(text="Comfy Python"), 9, 0)
-        gl.addWidget(self.comfy_py_entry, 9, 1, 1, 5)
+        gl.addWidget(ui.PyFlameLabel(text="Local Comfy", style=ui.Style.UNDERLINE), 6, 0, 1, 6)
+        gl.addWidget(ui.PyFlameLabel(text="Comfy Root"), 7, 0)
+        gl.addWidget(self.comfy_root_entry, 7, 1, 1, 4)
+        gl.addWidget(comfy_browse_btn, 7, 5)
+        gl.addWidget(ui.PyFlameLabel(text="Comfy Python"), 8, 0)
+        gl.addWidget(self.comfy_py_entry, 8, 1, 1, 5)
 
         # ------------------------------------------------
         # LAN Setup
         # ------------------------------------------------
 
-        gl.addWidget(ui.PyFlameLabel(text="LAN Setup", style=ui.Style.UNDERLINE), 10, 0, 1, 6)
-        gl.addWidget(ui.PyFlameLabel(text="Server Address"), 11, 0)
-        gl.addWidget(self.lan_host_entry, 11, 1, 1, 5)
-        gl.addWidget(ui.PyFlameLabel(text="Server Port"), 12, 0)
-        gl.addWidget(self.lan_port_entry, 12, 1, 1, 5)
+        gl.addWidget(ui.PyFlameLabel(text="LAN Setup", style=ui.Style.UNDERLINE), 9, 0, 1, 6)
+        gl.addWidget(ui.PyFlameLabel(text="Server Address"), 10, 0)
+        gl.addWidget(self.lan_host_entry, 10, 1, 1, 5)
+        gl.addWidget(ui.PyFlameLabel(text="Server Port"), 11, 0)
+        gl.addWidget(self.lan_port_entry, 11, 1, 1, 5)
 
         # ------------------------------------------------
         # Cloud Setup
         # ------------------------------------------------
 
-        gl.addWidget(ui.PyFlameLabel(text="Cloud Setup", style=ui.Style.UNDERLINE), 13, 0, 1, 6)
-        gl.addWidget(ui.PyFlameLabel(text="Cloud Server"), 14, 0)
-        gl.addWidget(self.cloud_url_entry, 14, 1, 1, 5)
-        gl.addWidget(key_show_btn, 15, 0)
-        gl.addWidget(self.cloud_api_key_entry, 15, 1, 1, 5)
-        gl.addWidget(ui.PyFlameLabel(text="Build Deployment"), 16, 0)
-        gl.addWidget(self.cloud_deployment_entry, 16, 1, 1, 5)
+        gl.addWidget(ui.PyFlameLabel(text="Cloud Setup", style=ui.Style.UNDERLINE), 12, 0, 1, 6)
+        gl.addWidget(ui.PyFlameLabel(text="Cloud Server"), 13, 0)
+        gl.addWidget(self.cloud_url_entry, 13, 1, 1, 5)
+        gl.addWidget(key_show_btn, 14, 0)
+        gl.addWidget(self.cloud_api_key_entry, 14, 1, 1, 5)
+        gl.addWidget(ui.PyFlameLabel(text="Build Deployment"), 15, 0)
+        gl.addWidget(self.cloud_deployment_entry, 15, 1, 1, 5)
 
         # ------------------------------------------------
         # Sounds
         # ------------------------------------------------
 
-        gl.addWidget(ui.PyFlameLabel(text="Sounds", style=ui.Style.UNDERLINE), 17, 0, 1, 6)
-        gl.addWidget(self.done_sound_btn, 18, 0)
-        gl.addWidget(self.done_sound_entry, 18, 1, 1, 4)
-        gl.addWidget(done_browse_btn, 18, 5)
-        gl.addWidget(self.fail_sound_btn, 19, 0)
-        gl.addWidget(self.fail_sound_entry, 19, 1, 1, 4)
-        gl.addWidget(fail_browse_btn, 19, 5)
-        gl.addWidget(ui.PyFlameLabel(text="<i> Button off = silent. Browse to pick your own .wav.</i>"), 20, 0, 1, 6)
+        gl.addWidget(ui.PyFlameLabel(text="Sounds", style=ui.Style.UNDERLINE), 16, 0, 1, 6)
+        gl.addWidget(self.done_sound_btn, 17, 0)
+        gl.addWidget(self.done_sound_entry, 17, 1, 1, 4)
+        gl.addWidget(done_browse_btn, 17, 5)
+        gl.addWidget(self.fail_sound_btn, 18, 0)
+        gl.addWidget(self.fail_sound_entry, 18, 1, 1, 4)
+        gl.addWidget(fail_browse_btn, 18, 5)
+        gl.addWidget(ui.PyFlameLabel(text="<i> Button off = silent. Browse to pick your own .wav.</i>"), 19, 0, 1, 6)
 
         # ------------------------------------------------
         # Spacer
         # ------------------------------------------------
 
-        gl.addWidget(ui.PyFlameLabel(text=""), 21, 0, 1, 6)
+        gl.addWidget(ui.PyFlameLabel(text=""), 20, 0, 1, 6)
 
         # ------------------------------------------------
         # Buttons
         # ------------------------------------------------
 
-        gl.addWidget(save_btn, 22, 4)
-        gl.addWidget(cancel_btn, 22, 5)
+        gl.addWidget(save_btn, 21, 4)
+        gl.addWidget(cancel_btn, 21, 5)
 
 
 #-------------------------------------
@@ -411,7 +412,6 @@ class BCESetupUI:
 def default_config():
     return {
         "work_root": DEFAULT_WORK_ROOT,
-        "templates_dir": DEFAULT_TEMPLATES_DIR,
         "backend_mode": DEFAULT_BACKEND_MODE,
         "comfy_root": "",
         "comfy_py": "",
@@ -428,7 +428,7 @@ def default_config():
 # Normalize path-like config keys in place
 # Consumes config dict; returns same dict for convenience
 def normalize_config_paths(cfg):
-    for key in ("work_root", "templates_dir", "comfy_root", "comfy_py", "done_sound", "fail_sound"):
+    for key in ("work_root", "comfy_root", "comfy_py", "done_sound", "fail_sound"):
         if cfg.get(key):
             cfg[key] = os.path.abspath(os.path.expanduser(str(cfg[key])))
     return cfg
@@ -467,7 +467,6 @@ def save_config(cfg):
 
     ordered = {
         "work_root": cfg.get("work_root") or DEFAULT_WORK_ROOT,
-        "templates_dir": cfg.get("templates_dir") or DEFAULT_TEMPLATES_DIR,
         "backend_mode": cfg.get("backend_mode") or DEFAULT_BACKEND_MODE,
         "comfy_root": cfg.get("comfy_root") or "",
         "comfy_py": cfg.get("comfy_py") or "",
@@ -927,14 +926,12 @@ def check_files(job_dir):
 #-------------------------------------
 
 # Resolve the Write File export template for the active backend mode
-# Consumes config and mode; returns template setup path
-def get_export_template_path(cfg, backend_mode="local"):
-    templates_dir = cfg.get("templates_dir", TEMPLATES_DIR)
-
+# Consumes mode; returns template setup path
+def get_export_template_path(backend_mode="local"):
     if backend_mode == "cloud":
-        return os.path.join(templates_dir, "write_nodes", "bce_wf_tiff")
+        return os.path.join(TEMPLATES_DIR, "write_nodes", "bce_wf_tiff")
 
-    return os.path.join(templates_dir, "write_nodes", "bce_wf_exr")
+    return os.path.join(TEMPLATES_DIR, "write_nodes", "bce_wf_exr")
 
 
 # Resolve the source-frame file extension for the active backend mode
@@ -1020,12 +1017,12 @@ def prepare_write_export(
 
     if export_template_name:
         template_path = os.path.join(
-            cfg.get("templates_dir", TEMPLATES_DIR),
+            TEMPLATES_DIR,
             "write_nodes",
             export_template_name,
         )
     else:
-        template_path = get_export_template_path(cfg, render_mode)
+        template_path = get_export_template_path(render_mode)
 
     out_dir = os.path.join(job_dir, "source_frame")
     os.makedirs(out_dir, exist_ok=True)

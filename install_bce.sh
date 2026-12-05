@@ -244,7 +244,6 @@ log "User files installed to: $USER_ROOT"
 log "After installing a new Flame version, run this installer again (Matchbox nodes)."
 log "In Flame, open BCE > Setup and Config."
 log "Set Work Root to: $USER_ROOT/bce_jobs"
-log "Set Templates Dir to: $USER_ROOT/templates"
 
 # The Build is the step people miss: say it last, so it's the last thing on screen.
 if [ -x "$COMFY_CLI/bin/comfy" ]; then
